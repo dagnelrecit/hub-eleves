@@ -1,0 +1,381 @@
+/**
+ * prof.js — Espace enseignant et administrateur du hub (enseignant.html).
+ * Identifiant + NIP. Onglets : Mes applications, Groupes, Élèves, Écoles*, Enseignants*, Applications*, Mon compte (* administrateur).
+ */
+import * as O from './outils.js';
+import { surveillerMisesAJour } from './maj.js';
+
+const { h, escapeHtml: e, toast, deuxClics, session } = O;
+const app = document.getElementById('app');
+const T = { token: null, session: null, groupes: [], apps: [], mesApps: [], matieres: [], ecoles: [], enseignants: [], catalogue: [], tab: 'apps' };
+{ const v = session.get('hub:ens'); if (v) { T.token = v.token; T.session = v.session; } }
+
+O.initApparence(document.getElementById('btnTheme'), document.getElementById('btnLecture'));
+surveillerMisesAJour();
+
+const apiT = (action, data = {}, delai) => O.api(action, { token: T.token, ...data }, delai);
+const admin = () => T.session && T.session.role === 'admin';
+const nomEcole = (id) => (T.ecoles.find((x) => x.id === id) || {}).nom || O.nomEcole(id);
+function nomGroupe(g) { const [ec, num] = String(g).split('-'); return `${nomEcole(ec)} · ${num}`; }
+const nomMatiere = (cle) => (T.matieres.find((m) => m.cle === cle) || {}).nom || cle;
+const caseMatieres = (liste, choisies = [], nom = 'matieres') => `<span class="matieres-cases">${liste.map((m) => `<label><input type="checkbox" name="${nom}" value="${e(m.cle)}" ${choisies.includes(m.cle) ? 'checked' : ''}> ${e(m.nom)}</label>`).join('')}</span>`;
+const lireCases = (racine, nom = 'matieres') => [...racine.querySelectorAll(`input[name="${nom}"]:checked`)].map((c) => c.value);
+
+function majEntete() {
+  const qui = document.getElementById('qui'), out = document.getElementById('btnDeconnexion');
+  const connecte = !!T.session;
+  qui.hidden = !connecte; out.hidden = !connecte;
+  if (connecte) qui.textContent = `${admin() ? '🛡️' : '🧑‍🏫'} ${T.session.nom}`;
+  out.onclick = async () => {
+    if (T.token) { try { await apiT('logout'); } catch (err) { /* rien */ } }
+    session.del('hub:ens'); T.token = null; T.session = null; vueConnexion();
+  };
+}
+
+/* ================= Connexion ================= */
+function vueConnexion() {
+  majEntete();
+  app.innerHTML = `
+    <form class="card login-card narrow" id="fNip" autocomplete="on">
+      <div style="font-size:2.4rem" aria-hidden="true">🔐</div>
+      <h1>Espace enseignant</h1>
+      <p class="muted">Connecte-toi avec ton identifiant et ton NIP.</p>
+      <label class="field"><span>Identifiant</span><input id="inId" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="ex. dcyr"></label>
+      <label class="field"><span>NIP</span><input id="inNip" class="nip-input" type="password" inputmode="numeric" maxlength="12" autocomplete="current-password"></label>
+      <p class="form-error" id="err" role="alert"></p>
+      <button class="btn btn-primary btn-lg" id="btnNip">Entrer</button>
+      <p class="aide" style="margin-top:.8rem">Pas de compte? <button type="button" class="link" id="lienDemande">Demander un compte enseignant</button></p>
+    </form>`;
+  app.querySelector('#lienDemande').onclick = vueDemande;
+  const f = app.querySelector('#fNip');
+  f.querySelector('#inId').focus();
+  f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const id = f.querySelector('#inId').value.trim(), nip = f.querySelector('#inNip').value.trim();
+    const btn = f.querySelector('#btnNip'); btn.disabled = true;
+    try {
+      const r = await O.api('login', { identifiant: id, pin: nip });
+      T.token = r.token; T.session = r.session;
+      session.set('hub:ens', { token: T.token, session: T.session });
+      T.tab = 'apps';
+      charger();
+    } catch (err) { f.querySelector('#err').textContent = err.serveur ? err.message : 'Impossible de joindre le serveur.'; btn.disabled = false; }
+  });
+}
+
+/* ================= Demande de compte ================= */
+async function vueDemande() {
+  app.innerHTML = `
+    <form class="card login-card narrow" id="fDemande" autocomplete="off">
+      <div style="font-size:2.4rem" aria-hidden="true">🧑‍🏫</div>
+      <h1>Demander un compte</h1>
+      <p class="muted small">Ta demande sera envoyée à l'administrateur. Tu pourras te connecter dès qu'elle sera approuvée.</p>
+      <label class="field"><span>Ton nom (visible par l'administrateur)</span><input name="nom" maxlength="60" placeholder="ex. Mme Tremblay" required></label>
+      <label class="field"><span>École</span><select name="ecole" required><option value="">Chargement…</option></select></label>
+      <div class="field"><span>Matière(s) que tu enseignes</span><div id="casesMatieres" class="matieres-cases">Chargement…</div></div>
+      <label class="field"><span>Identifiant de connexion</span><input name="identifiant" maxlength="20" autocapitalize="off" spellcheck="false" placeholder="ex. mtremblay" required>
+        <small>2 à 20 caractères : lettres minuscules, chiffres, point ou tiret.</small></label>
+      <div class="field-row">
+        <label class="field"><span>NIP (4 à 8 chiffres)</span><input name="pin" type="password" inputmode="numeric" maxlength="8" required></label>
+        <label class="field"><span>Confirme ton NIP</span><input name="pin2" type="password" inputmode="numeric" maxlength="8" required></label>
+      </div>
+      <label class="field"><span>Ton courriel <em>(facultatif)</em></span><input name="courriel" type="email" maxlength="120" placeholder="pour être avisé·e de l'approbation"></label>
+      <p class="form-error" id="err" role="alert"></p>
+      <button class="btn btn-primary btn-lg" id="btnEnvoyer">Envoyer ma demande</button>
+      <p class="aide" style="margin-top:.8rem"><button type="button" class="link" id="retour">← Retour à la connexion</button></p>
+    </form>`;
+  const f = app.querySelector('#fDemande');
+  f.querySelector('#retour').onclick = vueConnexion;
+  try {
+    const rep = await O.api('getSchools', {}, 10000);
+    f.ecole.innerHTML = rep.ecoles.length ? '<option value="">— Choisis ton école —</option>' + rep.ecoles.map((x) => `<option value="${e(x.id)}">${e(x.nom)}</option>`).join('') : '<option value="">Aucune école n\'est encore créée</option>';
+    f.querySelector('#casesMatieres').innerHTML = (rep.matieres || []).map((m) => `<label><input type="checkbox" name="matieres" value="${e(m.cle)}"> ${e(m.nom)}</label>`).join('') || 'Aucune matière disponible.';
+  } catch (x) { f.querySelector('#err').textContent = 'Impossible de joindre le serveur.'; }
+  f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const d = Object.fromEntries(new FormData(f));
+    const err = f.querySelector('#err');
+    if (d.pin !== d.pin2) { err.textContent = 'Les deux NIP ne sont pas identiques.'; return; }
+    const matieres = lireCases(f);
+    if (!matieres.length) { err.textContent = 'Coche au moins une matière.'; return; }
+    const btn = f.querySelector('#btnEnvoyer'); btn.disabled = true; btn.textContent = 'Envoi…';
+    try {
+      await O.api('teacherSignup', { nom: d.nom, ecole: d.ecole, identifiant: d.identifiant.trim().toLowerCase(), pin: d.pin, courriel: d.courriel, matieres });
+      app.innerHTML = `<div class="card login-card narrow"><div style="font-size:2.4rem" aria-hidden="true">📨</div><h1>Demande envoyée!</h1>
+        <p>L'administrateur a été avisé. Dès que ta demande sera approuvée, tu pourras te connecter avec l'identifiant <b>${e(d.identifiant.trim().toLowerCase())}</b> et ton NIP${d.courriel ? ' (tu recevras aussi un courriel)' : ''}.</p>
+        <button class="btn btn-primary" id="ok">Retour à la connexion</button></div>`;
+      app.querySelector('#ok').onclick = vueConnexion;
+    } catch (ex) { err.textContent = ex.message; btn.disabled = false; btn.textContent = 'Envoyer ma demande'; }
+  });
+}
+
+/* ================= Chargement ================= */
+async function charger() {
+  majEntete();
+  app.innerHTML = '<div class="card loading">Chargement…</div>';
+  try {
+    const [grp, mes, ens, cat] = await Promise.all([apiT('listGroups'), apiT('myApps'), admin() ? apiT('listTeachers') : null, admin() ? apiT('listApps') : null]);
+    T.groupes = grp.groupes || []; T.apps = grp.apps || []; T.matieres = grp.matieres || []; T.ecoles = grp.ecoles || [];
+    T.mesApps = mes.apps || [];
+    T.enseignants = ens ? ens.enseignants : (grp.enseignants || []);
+    T.catalogue = cat ? cat.apps : [];
+    vueTableau();
+  } catch (err) {
+    if (err.serveur && /session expirée/i.test(err.message)) { session.del('hub:ens'); T.session = null; T.token = null; toast(err.message, 'warn'); vueConnexion(); return; }
+    app.innerHTML = `<div class="card"><p class="form-error">Impossible de charger les données : ${e(err.message)}</p><button class="btn btn-primary" id="re">Réessayer</button></div>`;
+    app.querySelector('#re').onclick = charger;
+  }
+}
+
+const ONGLETS = [
+  ['apps', '📚 Mes applications'], ['groupes', '🏫 Groupes'], ['eleves', '🎓 Élèves'],
+  ['ecoles', '🏛️ Écoles', 'admin'], ['enseignants', '🧑‍🏫 Enseignants', 'admin'], ['catalogue', '📦 Applications', 'admin'], ['compte', '⚙️ Mon compte'],
+];
+function vueTableau() {
+  const attente = T.enseignants.filter((x) => x.enAttente);
+  app.innerHTML = `
+    <div class="teacher-head">
+      <div><p class="eyebrow">Espace enseignant</p><h1>Bonjour ${e(T.session.nom)}</h1></div>
+      <button class="btn btn-ghost" id="btnActualiser">↻ Actualiser</button>
+    </div>
+    <nav class="tabs" role="tablist">${ONGLETS.filter(([, , cond]) => !cond || admin()).map(([id, lib]) => {
+      const n = id === 'enseignants' ? attente.length : 0;
+      return `<button role="tab" data-tab="${id}" aria-selected="${T.tab === id}" class="${T.tab === id ? 'active' : ''}">${lib}${n ? ` <span class="compteur">${n}</span>` : ''}</button>`; }).join('')}</nav>
+    ${admin() && T.tab !== 'enseignants' && attente.length ? `<p class="mode-local">📨 ${attente.length} demande(s) de compte enseignant en attente : <button class="link" id="voirDemandes">voir les demandes</button></p>` : ''}
+    ${admin() && T.tab !== 'catalogue' && T.catalogue.some((a) => a.actif && !a.configuree) ? `<p class="mode-local">⚠️ Une application n'a pas encore d'adresse : <button class="link" id="voirCatalogue">ouvrir l'onglet Applications</button></p>` : ''}
+    <div id="corps"></div>`;
+  app.querySelector('#btnActualiser').onclick = charger;
+  const vd = app.querySelector('#voirDemandes'); if (vd) vd.onclick = () => { T.tab = 'enseignants'; vueTableau(); };
+  const vc = app.querySelector('#voirCatalogue'); if (vc) vc.onclick = () => { T.tab = 'catalogue'; vueTableau(); };
+  app.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { T.tab = b.dataset.tab; vueTableau(); }; });
+  ({ apps: ongletApps, groupes: ongletGroupes, eleves: ongletEleves, ecoles: ongletEcoles, enseignants: ongletEnseignants, catalogue: ongletCatalogue, compte: ongletCompte })[T.tab]();
+}
+
+/* ---------- 📚 Mes applications : ouvrir l'espace enseignant d'une application ---------- */
+function ongletApps() {
+  const corps = document.getElementById('corps');
+  const matieres = O.parMatiere(T.mesApps);
+  corps.innerHTML = `
+    <p class="muted">Ouvre l'espace enseignant d'une application : tu y arrives déjà connecté·e, avec seulement tes groupes. Pour revenir, utilise le bouton « Hub » de l'application.</p>
+    ${matieres.length ? matieres.map((m) => `<h2 class="titre-section">${e(m.nom)}</h2><div class="app-grid">${m.apps.map((a) => `
+      <button class="app-card" data-app="${e(a.id)}" ${a.configuree ? '' : 'disabled'}><span class="app-icone" aria-hidden="true">${e(a.icone)}</span>
+        <span><b>${e(a.nom)}</b><small>${e(a.description)}</small>${a.configuree ? '' : '<small class="tag">Adresse à configurer</small>'}</span></button>`).join('')}</div>`).join('')
+      : `<div class="card"><p>Aucune matière n'est associée à ton compte. ${admin() ? 'Ajoute d\'abord des applications dans l\'onglet 📦 Applications.' : 'Demande à l\'administrateur d\'ajouter une matière à ton compte.'}</p></div>`}`;
+  corps.querySelectorAll('[data-app]').forEach((b) => {
+    b.onclick = async () => {
+      corps.querySelectorAll('[data-app]').forEach((x) => { x.disabled = true; });
+      try { const r = await apiT('launchTeacher', { app: b.dataset.app }); O.ouvrirApplication(r.url, r.token); }
+      catch (err) { toast(err.message, 'err', 4000); corps.querySelectorAll('[data-app]').forEach((x) => { x.disabled = false; }); }
+    };
+  });
+}
+
+/* ---------- 🏫 Groupes : un groupe peut avoir un enseignant par matière ---------- */
+function ongletGroupes() {
+  const corps = document.getElementById('corps');
+  const actives = T.ecoles.filter((x) => x.actif);
+  const proprios = (matiere) => [{ identifiant: 'admin', nom: 'Administrateur' }, ...T.enseignants.filter((x) => x.actif && (!matiere || (x.matieres || []).includes(matiere)))];
+  corps.innerHTML = `
+    <form class="card form-inline" id="fGroupe">
+      <h2>Créer un groupe</h2>
+      ${actives.length && T.matieres.length ? `
+      <label>École<select name="ecole" required>${actives.map((x) => `<option value="${e(x.id)}">${e(x.nom)}</option>`).join('')}</select></label>
+      <label>Numéro<input name="numero" inputmode="numeric" maxlength="4" placeholder="201" required></label>
+      <label>Matière<select name="matiere" required>${T.matieres.map((m) => `<option value="${e(m.cle)}">${e(m.nom)}</option>`).join('')}</select></label>
+      ${admin() ? `<label>Enseignant<select name="proprietaire">${proprios().map((p) => `<option value="${e(p.identifiant)}">${e(p.nom)}</option>`).join('')}</select></label>` : ''}
+      <button class="btn btn-primary">Créer</button>
+      <p class="muted small">Les élèves entrent ce numéro avec leurs initiales. Un même groupe peut avoir un enseignant par matière (ex. le 201 en mathématique et en français) : les élèves gardent le même code. Toutes les applications de la matière sont offertes au départ; tu peux en retirer dans le tableau ci-dessous.</p>`
+      : `<p class="mode-local">${admin() ? 'Crée d\'abord une école (onglet 🏛️ Écoles).' : 'Aucune école active ou aucune matière associée à ton compte : demande à l\'administrateur.'}</p>`}
+    </form>
+    <div class="card"><h2>${admin() ? 'Tous les groupes' : 'Mes groupes'}</h2>
+      ${T.groupes.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Groupe</th><th>Matière</th><th>Enseignant</th><th>Élèves</th><th>Applications offertes</th><th></th></tr></thead><tbody>
+      ${T.groupes.slice().sort((a, b) => (a.groupe + a.matiere).localeCompare(b.groupe + b.matiere)).map((g) => {
+        const apps = T.apps.filter((a) => a.matiere === g.matiere && a.actif);
+        return `<tr data-g="${e(g.groupe)}" data-m="${e(g.matiere)}">
+        <td><b>${e(nomGroupe(g.groupe))}</b> <span class="muted small">${e(g.groupe)}</span></td>
+        <td>${e(g.matiereNom)}</td>
+        <td>${admin() ? `<select data-reattribuer>${proprios(g.matiere).map((p) => `<option value="${e(p.identifiant)}" ${p.identifiant === g.enseignant ? 'selected' : ''}>${e(p.nom)}</option>`).join('')}</select>` : e(g.nomEnseignant)}</td>
+        <td>${g.eleves}</td>
+        <td>${apps.length > 1 ? `<span class="app-chips">${apps.map((a) => `<label><input type="checkbox" data-appcase="${e(a.id)}" ${g.applications === '*' || g.applications.includes(a.id) ? 'checked' : ''}> ${e(a.icone)} ${e(a.nom)}</label>`).join('')}</span>` : apps.map((a) => `${e(a.icone)} ${e(a.nom)}`).join(', ') || '<span class="muted">—</span>'}</td>
+        <td class="actions-cell"><button class="btn btn-sm btn-ghost danger" data-supprimer>Supprimer</button></td></tr>`; }).join('')}
+      </tbody></table></div>` : '<p class="muted">Aucun groupe pour l\'instant.</p>'}
+      <p class="muted small">« Supprimer » retire ce groupe pour cette matière. Quand le groupe n'a plus aucune matière, les comptes (NIP) des élèves sont aussi retirés. Les résultats restent dans chaque application : exporte-les ou efface-les là-bas au besoin.</p>
+    </div>`;
+  const f = corps.querySelector('#fGroupe');
+  if (f.querySelector('[name=numero]')) f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const d = Object.fromEntries(new FormData(f));
+    try { await apiT('createGroup', d); toast(`Groupe ${d.numero} créé.`, 'ok'); charger(); } catch (err) { toast(err.message, 'err'); }
+  });
+  const cle = (b) => { const tr = b.closest('tr'); return { groupe: tr.dataset.g, matiere: tr.dataset.m }; };
+  corps.querySelectorAll('[data-reattribuer]').forEach((sel) => { sel.onchange = async () => { try { await apiT('reassignGroup', { ...cle(sel), proprietaire: sel.value }); toast('Groupe réattribué.', 'ok'); charger(); } catch (err) { toast(err.message, 'err'); } }; });
+  corps.querySelectorAll('[data-appcase]').forEach((cb) => {
+    cb.onchange = async () => {
+      const tr = cb.closest('tr');
+      const toutes = [...tr.querySelectorAll('[data-appcase]')], cochees = toutes.filter((x) => x.checked).map((x) => x.dataset.appcase);
+      if (!cochees.length) { cb.checked = true; toast('Garde au moins une application.', 'warn'); return; }
+      try { await apiT('setGroupApps', { ...cle(cb), applications: cochees.length === toutes.length ? '*' : cochees }); toast('Applications du groupe mises à jour.', 'ok'); }
+      catch (err) { cb.checked = !cb.checked; toast(err.message, 'err'); }
+    };
+  });
+  corps.querySelectorAll('[data-supprimer]').forEach((b) => deuxClics(b, async () => { const r = await apiT('deleteGroup', cle(b)); toast(r.comptes ? `Groupe supprimé (${r.comptes} compte(s) élève retiré(s)).` : 'Groupe supprimé.', 'ok'); charger(); }, 'Supprimer vraiment?'));
+}
+
+/* ---------- 🎓 Élèves : NIP oublié ---------- */
+function ongletEleves() {
+  const corps = document.getElementById('corps');
+  corps.innerHTML = `
+    <form class="card form-inline" id="fEleve">
+      <h2>NIP oublié par un·e élève</h2>
+      <label>Code de l'élève<input name="code" maxlength="16" placeholder="ESL-201-DL" autocapitalize="characters" style="text-transform:uppercase" required></label>
+      <button class="btn btn-primary">Rechercher</button>
+      <p class="muted small">Le code est l'école, le groupe et les initiales (ex. <code>ESL-201-DL</code>). Tu peux réinitialiser le NIP d'un·e élève de tes groupes. Sa progression est conservée dans chaque application.</p>
+    </form>
+    <div id="resultatEleve"></div>`;
+  const f = corps.querySelector('#fEleve'), res = corps.querySelector('#resultatEleve');
+  f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const code = f.code.value.trim().toUpperCase();
+    if (!O.RX_CODE.test(code)) { toast('Code invalide : école-groupe-initiales (ex. ESL-201-DL).', 'err'); return; }
+    try {
+      const r = await apiT('studentInfo', { code });
+      res.innerHTML = `<div class="card"><h2>${e(code)}</h2>
+        <p>${!r.existe ? 'Cet·te élève ne s\'est jamais connecté·e.' : r.nipDefini ? 'Un NIP est défini.' : 'Aucun NIP défini : l\'élève en choisira un à sa prochaine connexion.'}</p>
+        ${r.existe && r.nipDefini ? '<button class="btn btn-ghost danger" id="reset">Réinitialiser le NIP</button>' : ''}</div>`;
+      const b = res.querySelector('#reset');
+      if (b) deuxClics(b, async () => { await apiT('resetStudentPin', { code }); toast('NIP réinitialisé : l\'élève en choisira un nouveau.', 'ok'); res.innerHTML = ''; }, 'Réinitialiser vraiment?');
+    } catch (err) { res.innerHTML = ''; toast(err.message, 'err'); }
+  });
+}
+
+/* ---------- 🏛️ Écoles (administrateur) ---------- */
+function ongletEcoles() {
+  const corps = document.getElementById('corps');
+  corps.innerHTML = `
+    <form class="card form-inline" id="fEcole"><h2>Ajouter une école</h2>
+      <label>Code court<input name="id" maxlength="6" placeholder="ESL" style="text-transform:uppercase" required></label>
+      <label>Nom visible par les élèves<input name="nom" maxlength="80" placeholder="École secondaire du Lac" required></label>
+      <button class="btn btn-primary">Ajouter</button>
+      <p class="muted small">Le code (2 à 6 lettres ou chiffres) fait partie du code des élèves (ex. ESL-201-DL) : il ne change plus. Le nom peut être modifié.</p>
+    </form>
+    <div class="card"><h2>Écoles</h2>
+      ${T.ecoles.length ? `<table class="tbl"><thead><tr><th>Code</th><th>Nom</th><th>Groupes</th><th>Active</th><th></th></tr></thead><tbody>
+      ${T.ecoles.map((x) => `<tr><td><code class="code">${e(x.id)}</code></td>
+        <td><input class="inline-input" data-renommer="${e(x.id)}" value="${e(x.nom)}" maxlength="80"></td><td>${x.groupes}</td>
+        <td><label class="switch"><input type="checkbox" data-active="${e(x.id)}" ${x.actif ? 'checked' : ''}><span>${x.actif ? 'oui' : 'non'}</span></label></td>
+        <td>${x.groupes ? '' : `<button class="btn btn-sm btn-ghost danger" data-suppr="${e(x.id)}">Supprimer</button>`}</td></tr>`).join('')}
+      </tbody></table>` : '<p class="muted">Aucune école. Ajoute tes écoles avant de créer des groupes.</p>'}
+    </div>`;
+  corps.querySelector('#fEcole').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const d = Object.fromEntries(new FormData(ev.target));
+    try { await apiT('saveSchool', { nouveau: true, id: d.id.toUpperCase(), nom: d.nom }); toast('École ajoutée.', 'ok'); charger(); } catch (err) { toast(err.message, 'err'); }
+  });
+  corps.querySelectorAll('[data-renommer]').forEach((inp) => { inp.onchange = async () => { try { await apiT('saveSchool', { id: inp.dataset.renommer, nom: inp.value }); toast('Nom modifié.', 'ok'); } catch (err) { toast(err.message, 'err'); } }; });
+  corps.querySelectorAll('[data-active]').forEach((cb) => { cb.onchange = async () => { try { await apiT('saveSchool', { id: cb.dataset.active, actif: cb.checked }); charger(); } catch (err) { toast(err.message, 'err'); } }; });
+  corps.querySelectorAll('[data-suppr]').forEach((b) => deuxClics(b, async () => { await apiT('deleteSchool', { id: b.dataset.suppr }); toast('École supprimée.', 'ok'); charger(); }));
+}
+
+/* ---------- 🧑‍🏫 Enseignants (administrateur) ---------- */
+function ongletEnseignants() {
+  const corps = document.getElementById('corps');
+  const attente = T.enseignants.filter((x) => x.enAttente);
+  const comptes = T.enseignants.filter((x) => !x.enAttente);
+  corps.innerHTML = `
+    ${attente.length ? `<div class="card demandes"><h2>📨 Demandes en attente (${attente.length})</h2>
+      <table class="tbl"><thead><tr><th>Nom</th><th>Identifiant</th><th>École indiquée</th><th>Matières</th><th>Courriel</th><th>Demandé le</th><th></th></tr></thead><tbody>
+      ${attente.map((x) => `<tr data-id="${e(x.identifiant)}"><td><b>${e(x.nom)}</b></td><td><code>${e(x.identifiant)}</code></td><td>${e(x.ecole)}</td>
+        <td>${caseMatieres(T.matieres, x.matieres)}</td><td>${e(x.courriel) || '<span class="muted">—</span>'}</td><td class="muted">${O.fmtDate(x.creeLe)}</td>
+        <td class="actions-cell"><button class="btn btn-sm btn-primary" data-approuver>✓ Approuver</button><button class="btn btn-sm btn-ghost danger" data-refuser>Refuser</button></td></tr>`).join('')}
+      </tbody></table><p class="muted small">Approuver active le compte avec les matières cochées${attente.some((x) => x.courriel) ? ' et envoie un courriel à l\'enseignant s\'il en a donné un' : ''}. Refuser supprime la demande.</p></div>` : ''}
+    <form class="card form-inline" id="fEns"><h2>Ajouter un enseignant</h2>
+      <label>Nom<input name="nom" maxlength="60" placeholder="Mme Roy" required></label>
+      <label>Identifiant<input name="identifiant" maxlength="20" placeholder="mroy" autocapitalize="off" required></label>
+      <label>NIP de départ<input name="pin" inputmode="numeric" maxlength="8" placeholder="4 à 8 chiffres" required></label>
+      <label>Matières ${caseMatieres(T.matieres, [])}</label>
+      <button class="btn btn-primary">Ajouter</button>
+      <p class="muted small">Un seul compte par enseignant, même s'il enseigne plusieurs matières : coche-les ici. Chaque enseignant ne voit que ses groupes.</p>
+    </form>
+    <div class="card"><h2>Comptes enseignants</h2>
+      ${comptes.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Nom</th><th>Identifiant</th><th>Matières</th><th>Groupes</th><th>Actif</th><th>Nouveau NIP</th><th></th></tr></thead><tbody>
+      ${comptes.map((x) => `<tr data-id="${e(x.identifiant)}"><td>${e(x.nom)}</td><td><code>${e(x.identifiant)}</code></td>
+        <td>${caseMatieres(T.matieres, x.matieres)}</td>
+        <td>${(x.groupes || []).length ? e((x.groupes || []).join(', ')) : '—'}</td>
+        <td><label class="switch"><input type="checkbox" data-actif="${e(x.identifiant)}" ${x.actif ? 'checked' : ''}><span>${x.actif ? 'oui' : 'non'}</span></label></td>
+        <td><form class="mini-form" data-nip="${e(x.identifiant)}"><input name="pin" inputmode="numeric" maxlength="8" placeholder="NIP"><button class="btn btn-sm btn-ghost">OK</button></form></td>
+        <td>${(x.groupes || []).length ? '' : `<button class="btn btn-sm btn-ghost danger" data-suppr="${e(x.identifiant)}">Supprimer</button>`}</td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted">Aucun compte enseignant pour l\'instant.</p>'}
+    </div>`;
+  corps.querySelector('#fEns').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const f = ev.target, d = Object.fromEntries(new FormData(f));
+    try { await apiT('saveTeacher', { nouveau: true, nom: d.nom, pin: d.pin, identifiant: d.identifiant.toLowerCase(), matieres: lireCases(f) }); toast('Compte créé.', 'ok'); charger(); } catch (err) { toast(err.message, 'err'); }
+  });
+  corps.querySelectorAll('tr[data-id]').forEach((tr) => {
+    if (tr.closest('.demandes')) return;
+    tr.querySelectorAll('input[name="matieres"]').forEach((cb) => { cb.onchange = async () => {
+      try { await apiT('saveTeacher', { identifiant: tr.dataset.id, matieres: lireCases(tr) }); toast('Matières modifiées.', 'ok'); } catch (err) { cb.checked = !cb.checked; toast(err.message, 'err'); } }; });
+  });
+  corps.querySelectorAll('[data-actif]').forEach((cb) => { cb.onchange = async () => { try { await apiT('saveTeacher', { identifiant: cb.dataset.actif, actif: cb.checked }); charger(); } catch (err) { toast(err.message, 'err'); } }; });
+  corps.querySelectorAll('form[data-nip]').forEach((f) => f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try { await apiT('saveTeacher', { identifiant: f.dataset.nip, pin: f.pin.value.trim() }); toast('Nouveau NIP enregistré.', 'ok'); f.reset(); } catch (err) { toast(err.message, 'err'); }
+  }));
+  corps.querySelectorAll('[data-suppr]').forEach((b) => deuxClics(b, async () => { await apiT('deleteTeacher', { identifiant: b.dataset.suppr }); toast('Compte supprimé.', 'ok'); charger(); }));
+  corps.querySelectorAll('[data-approuver]').forEach((b) => { b.onclick = async () => {
+    const tr = b.closest('tr'); b.disabled = true;
+    try { await apiT('saveTeacher', { identifiant: tr.dataset.id, matieres: lireCases(tr), actif: true }); toast('Compte approuvé : l\'enseignant peut maintenant se connecter.', 'ok'); charger(); } catch (err) { toast(err.message, 'err'); b.disabled = false; } }; });
+  corps.querySelectorAll('[data-refuser]').forEach((b) => deuxClics(b, async () => { await apiT('deleteTeacher', { identifiant: b.closest('tr').dataset.id }); toast('Demande refusée.', 'ok'); charger(); }, 'Refuser vraiment?'));
+}
+
+/* ---------- 📦 Applications (administrateur) : le catalogue ---------- */
+function ongletCatalogue() {
+  const corps = document.getElementById('corps');
+  const champs = (a) => `
+      <label>Icône<input name="icone" maxlength="4" value="${e(a.icone || '📘')}" style="width:4rem"></label>
+      <label>Nom<input name="nom" maxlength="60" value="${e(a.nom || '')}" required></label>
+      <label>Clé de la matière<input name="matiere" maxlength="12" value="${e(a.matiere || '')}" placeholder="math" required style="width:7rem"></label>
+      <label>Nom de la matière<input name="matiereNom" maxlength="40" value="${e(a.matiereNom || '')}" placeholder="Mathématique"></label>
+      <label style="flex:1 1 100%">Description<input name="description" maxlength="160" value="${e(a.description || '')}"></label>
+      <label style="flex:1 1 100%">Adresse de l'application (https://…)<input name="url" value="${e(a.url || '')}" placeholder="https://moncompte.github.io/algebre-sec2/"></label>
+      <label style="flex:1 1 100%">Adresse de l'espace enseignant <em>(vide = enseignant.html dans l'application)</em><input name="urlEns" value="${e(a.urlEns || '')}"></label>
+      <label>Ordre<input name="ordre" type="number" min="1" max="99" value="${e(a.ordre || '')}" style="width:5rem"></label>
+      <label class="switch" style="flex-direction:row;align-items:center"><input type="checkbox" name="actif" ${a.actif === false ? '' : 'checked'}><span>Active</span></label>`;
+  corps.innerHTML = `
+    <p class="muted">Le catalogue décide des applications offertes. Une nouvelle application demande ici une ligne, plus le branchement décrit dans le README (secret + quelques lignes de code).</p>
+    ${T.catalogue.map((a) => `<form class="card form-inline" data-app="${e(a.id)}"><h2>${e(a.icone)} ${e(a.nom)} <code>${e(a.id)}</code> ${a.configuree ? '' : '<span class="tag" style="color:var(--mid)">adresse à configurer</span>'}</h2>${champs(a)}
+      <button class="btn btn-primary">Enregistrer</button><button type="button" class="btn btn-ghost danger" data-suppr="${e(a.id)}">Retirer du catalogue</button></form>`).join('')}
+    <form class="card form-inline" id="fNouvelle"><h2>Ajouter une application</h2>
+      <label>Identifiant<input name="id" maxlength="20" placeholder="fractions" autocapitalize="off" required style="width:9rem"></label>${champs({})}
+      <button class="btn btn-primary">Ajouter</button></form>`;
+  const lire = (f) => { const d = Object.fromEntries(new FormData(f)); d.actif = f.querySelector('[name=actif]').checked; d.ordre = Number(d.ordre) || undefined; return d; };
+  corps.querySelectorAll('form[data-app]').forEach((f) => {
+    f.addEventListener('submit', async (ev) => { ev.preventDefault(); try { await apiT('saveApp', { ...lire(f), id: f.dataset.app }); toast('Application enregistrée.', 'ok'); charger(); } catch (err) { toast(err.message, 'err'); } });
+    deuxClics(f.querySelector('[data-suppr]'), async () => { await apiT('deleteApp', { id: f.dataset.app }); toast('Application retirée.', 'ok'); charger(); }, 'Retirer vraiment?');
+  });
+  corps.querySelector('#fNouvelle').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try { await apiT('saveApp', { ...lire(ev.target), id: ev.target.id.value.trim().toLowerCase(), nouveau: true }); toast('Application ajoutée.', 'ok'); charger(); } catch (err) { toast(err.message, 'err'); }
+  });
+}
+
+/* ---------- ⚙️ Mon compte ---------- */
+function ongletCompte() {
+  const corps = document.getElementById('corps');
+  const long = admin();
+  corps.innerHTML = `
+    <form class="card form-inline" id="fMonNip"><h2>Changer mon NIP</h2>
+      <label>Nouveau NIP ${long ? '(10 à 12 chiffres)' : '(4 à 8 chiffres)'}<input name="n1" type="password" inputmode="numeric" maxlength="${long ? 12 : 8}" required></label>
+      <label>Confirme<input name="n2" type="password" inputmode="numeric" maxlength="${long ? 12 : 8}" required></label>
+      <button class="btn btn-primary">Enregistrer</button>
+      <p class="muted small">Ce NIP sert pour le hub et pour toutes les applications.</p></form>`;
+  const f = corps.querySelector('#fMonNip');
+  f.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    if (f.n1.value !== f.n2.value) { toast('Les deux NIP ne sont pas identiques.', 'err'); return; }
+    try { await apiT('changePin', { nouveau: f.n1.value }); toast('NIP modifié.', 'ok'); f.reset(); } catch (err) { toast(err.message, 'err'); }
+  });
+}
+
+/* ================= Démarrage ================= */
+if (T.token && T.session) charger(); else vueConnexion();

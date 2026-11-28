@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="fr-CA" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://script.google.com https://script.googleusercontent.com; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Hub d'entraînement</title>
+  <meta name="description" content="Une seule connexion pour accéder à toutes tes applications d'entraînement.">
+  <meta name="theme-color" content="#4338ca">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/style.css?v=2026-11-28.1">
+</head>
+<body data-view="login">
+  <a class="saut" href="#app">Aller au contenu</a>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo" aria-hidden="true">▦</span>
+      <span class="brand-text"><b>Hub d'entraînement</b><small>Une seule connexion</small></span>
+    </div>
+    <div class="top-right">
+      <span id="studentBadge" class="badge" hidden></span>
+      <button class="btn btn-ghost btn-sm" id="btnChanger" hidden>Changer d'élève</button>
+      <button class="btn-icone" id="btnLecture" aria-pressed="false" title="Lecture facilitée (texte plus grand et espacé)" aria-label="Lecture facilitée">Aa</button>
+      <button class="btn-icone" id="btnTheme" title="Mode clair / sombre">🌙</button>
+    </div>
+  </header>
+  <main id="app" tabindex="-1"></main>
+  <footer class="footer"><a href="enseignant.html" class="teacher-link">Espace enseignant</a></footer>
+  <script type="module" src="js/eleve.js?v=2026-11-28.1"></script>
+</body>
+</html>
