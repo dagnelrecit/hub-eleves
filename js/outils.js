@@ -43,7 +43,9 @@ export async function api(action, donnees = {}, delaiMs = 15000) {
 export function ouvrirApplication(url, jeton) {
   const u = String(url || '');
   if (!/^https:\/\//.test(u)) throw new Error("Adresse d'application invalide.");
-  location.href = u.split('#')[0] + '#hub=' + encodeURIComponent(jeton);
+  // retour= : adresse du hub, pour que le bouton « ← Hub » de l'application sache où revenir (même après un rechargement).
+  const retour = location.href.split(/[?#]/)[0].replace(/[^/]*$/, '');
+  location.href = u.split('#')[0] + '#hub=' + encodeURIComponent(jeton) + '&retour=' + encodeURIComponent(retour);
 }
 
 /* ---------- Codes élèves et écoles ---------- */
