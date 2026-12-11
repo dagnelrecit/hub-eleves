@@ -2,7 +2,7 @@
  * outils.js — Communication avec le script du hub, stockage local et petits outils DOM
  * (partagé par l'espace élève et l'espace enseignant).
  */
-import { GOOGLE_SCRIPT_URL } from './config.js';
+import { API_URL } from './config.js';
 
 /* ---------- Stockage local sécuritaire ---------- */
 export const store = {
@@ -18,15 +18,16 @@ export const session = {
 };
 
 /* ---------- API ---------- */
-export const urlConfiguree = () => typeof GOOGLE_SCRIPT_URL === 'string' && /^https:\/\/script\.google(usercontent)?\.com\//.test(GOOGLE_SCRIPT_URL);
+// '/api' sur le serveur ecolenum.ca; sinon l'URL du script Google (…/exec).
+export const urlConfiguree = () => typeof API_URL === 'string' && (API_URL === '/api' || /^https:\/\/script\.google(usercontent)?\.com\//.test(API_URL));
 
 export async function api(action, donnees = {}, delaiMs = 15000) {
-  if (!urlConfiguree()) throw new Error("L'URL du script Google n'est pas configurée (js/config.js).");
+  if (!urlConfiguree()) throw new Error("L'adresse du serveur n'est pas configurée (js/config.js).");
   const ctrl = new AbortController();
   const minuterie = setTimeout(() => ctrl.abort(), delaiMs);
   try {
-    // POST en text/plain : évite la requête « preflight » CORS que Apps Script ne gère pas.
-    const rep = await fetch(GOOGLE_SCRIPT_URL, {
+    // POST en text/plain : évite la requête « preflight » CORS que Apps Script ne gère pas (le serveur ecolenum l'accepte aussi).
+    const rep = await fetch(API_URL, {
       method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify(Object.assign({ action }, donnees)), signal: ctrl.signal, redirect: 'follow',
     });
@@ -38,7 +39,7 @@ export async function api(action, donnees = {}, delaiMs = 15000) {
 
 /**
  * Ouvre une application dans CET onglet, avec le jeton signé dans la partie « # » de l'adresse :
- * cette partie n'est jamais envoyée à un serveur (ni GitHub, ni Google) et l'application l'efface aussitôt.
+ * cette partie n'est jamais envoyée à un serveur (ni GitHub, ni Google, ni le VPS) et l'application l'efface aussitôt.
  */
 export function ouvrirApplication(url, jeton) {
   const u = String(url || '');

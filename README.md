@@ -26,7 +26,9 @@ enseignant.html       ← hub enseignant / administrateur
 js/config.js          ← ⚠️ à modifier : URL du script du hub
 js/eleve.js, prof.js, outils.js, maj.js, css/, assets/, version.json
 apps-script/Code.gs   ← code à coller dans la feuille Google du hub
-tests/                ← tests automatiques (Node.js, facultatif)
+serveur/              ← le même hub en Node.js + PostgreSQL, pour le VPS ecolenum.ca (en préparation)
+infra/README.md       ← ce qui est propre au hub sur le VPS
+tests/                ← outils de test (simulation des services Google)
 MIGRATION.md          ← ➜ le guide pas à pas (à suivre dans l'ordre)
 ```
 
@@ -46,6 +48,14 @@ MIGRATION.md          ← ➜ le guide pas à pas (à suivre dans l'ordre)
 2. Hub › onglet **📦 Applications** › « Ajouter une application » : identifiant, matière, nom, icône, **adresse du site**.
 3. Dans l'application, ajoute la même vérification de jeton (voir `MIGRATION.md`, section « Créer une nouvelle application »).
 4. Dans l'onglet **Groupes**, les groupes de cette matière la voient automatiquement (ou choisis les applications visibles par groupe).
+
+## Hébergement sur ecolenum.ca (VPS au Québec) — en préparation
+
+Le dossier `serveur/` remplace le script Google par un petit serveur Node.js + PostgreSQL, hébergé sur le VPS OVH (Beauharnois) à **https://hub.ecolenum.ca**. Même logique, mêmes actions, mêmes réponses, **même secret** : les applications n'ont rien à changer, qu'elles soient encore sur Google ou déjà sur le VPS. Un test joue le même scénario sur l'ancien `Code.gs` et sur le nouveau serveur et exige des réponses identiques.
+
+* Guide complet (commun à toutes les applications) : `infra/README.md` du dépôt **portail-primaire**. Ici : [`infra/README.md`](infra/README.md).
+* Tant que `BASCULE_VPS` vaut `false` dans `js/config.js`, la copie GitHub Pages continue d'utiliser la feuille Google; sur `*.ecolenum.ca`, le site utilise automatiquement `/api`.
+* Tests du serveur : `cd serveur && npm ci && npm --prefix migration ci && npm test` (il faut un PostgreSQL de test, `TEST_DATABASE_URL`).
 
 ## Limites à connaître
 

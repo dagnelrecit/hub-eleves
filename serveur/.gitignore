@@ -1,0 +1,4 @@
+node_modules/
+migration/node_modules/
+rapport-migration-*.json
+*.xlsx

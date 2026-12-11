@@ -1,0 +1,70 @@
+# Tests à chaque poussée; déploiement sur le VPS (ecolenum.ca) quand « main » change.
+# Le déploiement reste ÉTEINT tant que la variable du dépôt DEPLOIEMENT_ACTIF ne vaut pas « oui »
+# (Settings › Secrets and variables › Actions › Variables). Voir infra/README.md.
+name: Tests et déploiement
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  APP: hub            # identifiant de l'application sur le VPS (/srv/apps/<APP>, ecolenum@<APP>, base <APP>)
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres
+      JOURNAL_REQUETES: non
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Dépendances
+        working-directory: serveur
+        run: npm ci && npm --prefix migration ci
+      - name: Tests du serveur et de la migration
+        working-directory: serveur
+        run: npm test
+      - name: Tests de l'ancien script Google (référence)
+        run: |
+          shopt -s nullglob
+          for f in tests/*.test.cjs tests/*.test.mjs; do node "$f"; done
+
+  deployer:
+    needs: tests
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.DEPLOIEMENT_ACTIF == 'oui'
+    runs-on: ubuntu-latest
+    concurrency: deploiement-${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Préparer la version (site public + serveur)
+        run: |
+          VERSION="$(date -u +%Y%m%d-%H%M%S)-${GITHUB_SHA::7}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          mkdir -p build/public build/serveur
+          rsync -a ./ build/public/ --exclude build --exclude .git --exclude .github --exclude serveur --exclude infra \
+            --exclude apps-script --exclude tests --exclude '*.md' --exclude .gitignore
+          rsync -a serveur/ build/serveur/ --exclude node_modules --exclude tests --exclude '*.xlsx'
+      - name: Clé SSH de déploiement
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${{ secrets.VPS_CLE_SSH }}" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "${{ secrets.VPS_EMPREINTE }}" > ~/.ssh/known_hosts
+      - name: Envoyer sur le VPS
+        run: rsync -az build/ "deploy@${{ secrets.VPS_HOTE }}:/srv/apps/$APP/versions/$VERSION/"
+      - name: Activer (migrations, redémarrage, vérification)
+        run: ssh "deploy@${{ secrets.VPS_HOTE }}" "bash /srv/apps/$APP/versions/$VERSION/serveur/lib/activer-version.sh $APP $VERSION"

@@ -2,11 +2,27 @@
    CONFIGURATION — le seul fichier à modifier après le déploiement
    ============================================================ */
 
-// Colle ici l'URL de l'application Web Google Apps Script DU HUB
-// (elle se termine par /exec). Tant que la valeur reste
-// "VOTRE_URL_ICI", le hub ne peut pas fonctionner : il n'a pas de mode local,
-// puisque son rôle est de connaître les écoles, les groupes et les comptes.
+// Adresse de l'application Web Google Apps Script DU HUB (elle se termine par /exec).
+// Utilisée quand le site est servi par GitHub Pages (ancienne installation, avec la feuille Google).
+// Le hub n'a pas de mode local : son rôle est de connaître les écoles, les groupes et les comptes.
 export const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycby77x0xgmvDebShVmWYo4colEDFffJxsukulnLlhrqVPY-T8Kw9D0sG-9uVM_ockZjEPA/exec";
+
+// Serveur ecolenum.ca (VPS au Québec, PostgreSQL). Sur hub.ecolenum.ca, l'API est à la même adresse : /api.
+export const DOMAINE_VPS = 'ecolenum.ca';
+export const URL_VPS = 'https://hub.ecolenum.ca/';
+
+// Bascule : mettre à true APRÈS la migration des données. La copie GitHub Pages renvoie alors vers le VPS,
+// pour que plus personne n'écrive dans la feuille Google. Retour en arrière : remettre false (et exporter les données vers la feuille).
+export const BASCULE_VPS = false;
+
+const HOTE = typeof location === 'undefined' ? '' : location.hostname;
+export const SUR_VPS = HOTE === DOMAINE_VPS || HOTE.endsWith('.' + DOMAINE_VPS);
+if (!SUR_VPS && BASCULE_VPS && HOTE.endsWith('github.io')) {
+  location.replace(URL_VPS + location.pathname.split('/').slice(2).join('/') + location.hash); // /hub-eleves/enseignant.html → /enseignant.html
+}
+
+/** Adresse utilisée par le site pour parler au serveur. */
+export const API_URL = SUR_VPS ? '/api' : GOOGLE_SCRIPT_URL;
 
 export const CONFIG = {
   NOM_APP: "Hub d'entraînement",

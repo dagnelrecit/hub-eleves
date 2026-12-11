@@ -1,0 +1,25 @@
+{
+  "name": "hub-eleves-serveur",
+  "private": true,
+  "type": "module",
+  "description": "API du hub du secondaire (remplace apps-script/Code.gs) — modèle commun ecolenum",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node index.js",
+    "migrer": "node lib/migrations.js",
+    "test": "node tests/serveur.test.js && node tests/parite.test.js && node tests/migration.test.js",
+    "nip-admin": "node outils.js nip-admin",
+    "courriel-admin": "node outils.js courriel-admin",
+    "nouveau-secret": "node outils.js nouveau-secret",
+    "import-verifier": "node lib/migrer-feuilles.js verifier --fichier",
+    "import-essai": "node lib/migrer-feuilles.js importer --essai --fichier",
+    "import": "node lib/migrer-feuilles.js importer --fichier",
+    "export-retour": "node lib/migrer-feuilles.js exporter --fichier"
+  },
+  "dependencies": {
+    "nodemailer": "^10.6.6",
+    "pg": "^8.13.0"
+  }
+}

@@ -71,7 +71,7 @@ async function viewLogin() {
         </form>
         ${codes.length ? `<div class="anciens-codes"><p class="muted small">Déjà utilisé sur cet appareil (ton NIP sera demandé) :</p>${codes.map((c) => `<span class="puce-code"><button type="button" data-code="${e(c)}">${e(O.codeAffiche(c))}</button><button type="button" class="retirer" data-retirer="${e(c)}" aria-label="Retirer ce code de cet appareil">✕</button></span>`).join('')}</div>` : ''}
         <p class="privacy">🔒 Aucun nom n'est enregistré : seulement ton groupe et tes initiales (Loi 25).</p>
-        ${O.urlConfiguree() ? '' : '<p class="mode-local">⚠️ L\'adresse du script Google n\'est pas configurée dans <code>js/config.js</code> (voir le README).</p>'}
+        ${O.urlConfiguree() ? '' : '<p class="mode-local">⚠️ L\'adresse du serveur n\'est pas configurée dans <code>js/config.js</code> (voir le README).</p>'}
       </div>
     </section>`;
   const $ = (id) => document.getElementById(id);
