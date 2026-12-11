@@ -1,0 +1,8 @@
+{
+  "name": "outil-migration-feuilles",
+  "private": true,
+  "type": "module",
+  "description": "Dépendance de l'outil de migration seulement (lecture/écriture .xlsx). Pas installée avec le serveur : npm --prefix migration ci",
+  "dependencies": { "exceljs": "^4.4.0" },
+  "overrides": { "unzipper": "^0.12.5" }
+}
