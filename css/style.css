@@ -490,3 +490,4 @@ input, select { font: inherit; color: var(--ink); }
 .matieres-cases label { flex-direction: row !important; align-items: center; font-weight: 600 !important; gap: .35rem !important; }
 .btn.arme { background: var(--ko); color: #fff; border-color: var(--ko); }
 .carte-app-prof { display: flex; flex-direction: column; gap: .3rem; }
+@media print { .tabs, .btn, .toast { display: none !important; } .num-eleve { border: 0; background: none; } }
