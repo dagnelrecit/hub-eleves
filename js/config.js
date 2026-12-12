@@ -13,7 +13,7 @@ export const URL_VPS = 'https://hub.ecolenum.ca/';
 
 // Bascule : mettre à true APRÈS la migration des données. La copie GitHub Pages renvoie alors vers le VPS,
 // pour que plus personne n'écrive dans la feuille Google. Retour en arrière : remettre false (et exporter les données vers la feuille).
-export const BASCULE_VPS = false;
+export const BASCULE_VPS = true;
 
 const HOTE = typeof location === 'undefined' ? '' : location.hostname;
 export const SUR_VPS = HOTE === DOMAINE_VPS || HOTE.endsWith('.' + DOMAINE_VPS);
