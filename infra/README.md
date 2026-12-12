@@ -7,7 +7,7 @@ Le guide complet (préparation du serveur, clé de déploiement, migration, reto
 | Identifiant | `hub` (ligne `APP:` de `.github/workflows/deployer.yml`) |
 | Port | 3008 |
 | Base PostgreSQL | `hub` (tables : `applications`, `ecoles`, `groupes`, `enseignants`, `eleves`, `parametres`) |
-| Adresse | https://hub.ecolenum.ca |
+| Adresse | https://secondaire.ecolenum.ca |
 | Préparation | `sudo ecolenum-ajouter-appli hub 3008`, puis colle dans `/srv/apps/hub/partage/.env` le **HUB_SECRET actuel** de la feuille du hub (voir plus bas) |
 | Migration | `sudo ecolenum hub npm run import-essai -- /srv/apps/hub/partage/hub.xlsx --remplacer` |
 | Correspondance onglets → tables | `serveur/migration/correspondance.js` |

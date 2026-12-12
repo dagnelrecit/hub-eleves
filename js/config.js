@@ -7,9 +7,9 @@
 // Le hub n'a pas de mode local : son rôle est de connaître les écoles, les groupes et les comptes.
 export const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycby77x0xgmvDebShVmWYo4colEDFffJxsukulnLlhrqVPY-T8Kw9D0sG-9uVM_ockZjEPA/exec";
 
-// Serveur ecolenum.ca (VPS au Québec, PostgreSQL). Sur hub.ecolenum.ca, l'API est à la même adresse : /api.
+// Serveur ecolenum.ca (VPS au Québec, PostgreSQL). Sur secondaire.ecolenum.ca, l'API est à la même adresse : /api.
 export const DOMAINE_VPS = 'ecolenum.ca';
-export const URL_VPS = 'https://hub.ecolenum.ca/';
+export const URL_VPS = 'https://secondaire.ecolenum.ca/';
 
 // Bascule : mettre à true APRÈS la migration des données. La copie GitHub Pages renvoie alors vers le VPS,
 // pour que plus personne n'écrive dans la feuille Google. Retour en arrière : remettre false (et exporter les données vers la feuille).

@@ -51,7 +51,7 @@ MIGRATION.md          ← ➜ le guide pas à pas (à suivre dans l'ordre)
 
 ## Hébergement sur ecolenum.ca (VPS au Québec) — en préparation
 
-Le dossier `serveur/` remplace le script Google par un petit serveur Node.js + PostgreSQL, hébergé sur le VPS OVH (Beauharnois) à **https://hub.ecolenum.ca**. Même logique, mêmes actions, mêmes réponses, **même secret** : les applications n'ont rien à changer, qu'elles soient encore sur Google ou déjà sur le VPS. Un test joue le même scénario sur l'ancien `Code.gs` et sur le nouveau serveur et exige des réponses identiques.
+Le dossier `serveur/` remplace le script Google par un petit serveur Node.js + PostgreSQL, hébergé sur le VPS OVH (Beauharnois) à **https://secondaire.ecolenum.ca**. Même logique, mêmes actions, mêmes réponses, **même secret** : les applications n'ont rien à changer, qu'elles soient encore sur Google ou déjà sur le VPS. Un test joue le même scénario sur l'ancien `Code.gs` et sur le nouveau serveur et exige des réponses identiques.
 
 * Guide complet (commun à toutes les applications) : `infra/README.md` du dépôt **portail-primaire**. Ici : [`infra/README.md`](infra/README.md).
 * Tant que `BASCULE_VPS` vaut `false` dans `js/config.js`, la copie GitHub Pages continue d'utiliser la feuille Google; sur `*.ecolenum.ca`, le site utilise automatiquement `/api`.
