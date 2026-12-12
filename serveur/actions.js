@@ -388,6 +388,7 @@ export function creerActions({ cache, courriel, secret, env = process.env }) {
     let comptes = 0;
     if (!(await t.un('select 1 from groupes where groupe = $1', [g]))) // plus aucune matière : on retire aussi les comptes élèves
       comptes = (await t.q(`delete from eleves where left(code, length($1) + 1) = $1 || '-' returning 1`, [g])).length;
+    await t.q(`delete from numeros where enseignant = $2 and left(code, length($1) + 1) = $1 || '-'`, [g, r.enseignant]);
     return { ok: true, comptes };
   }
 
@@ -493,16 +494,78 @@ export function creerActions({ cache, courriel, secret, env = process.env }) {
     return { ok: true };
   }
 
+  /* ================= Élèves d'un groupe et numéros séquentiels (propres à chaque enseignant) ================= */
+  /** Qui « possède » la numérotation d'un groupe : l'enseignant lui-même; pour l'admin, le titulaire du groupe (1re matière). */
+  async function titulaireNumeros(t, s, groupe, matiere) {
+    if (s.role !== 'admin') {
+      if (!(await t.un('select 1 from groupes where groupe = $1 and enseignant = $2', [groupe, s.id]))) throw erreur('Ce groupe n\'est pas un de tes groupes.');
+      return s.id;
+    }
+    const r = matiere ? await t.un('select enseignant from groupes where groupe = $1 and matiere = $2', [groupe, matiere]) : null;
+    const r2 = r || await t.un('select enseignant from groupes where groupe = $1 order by rang limit 1', [groupe]);
+    if (!r2) throw erreur('Groupe introuvable.');
+    return r2.enseignant;
+  }
+  const dansGroupe = `left(e.code, length($1) + 1) = $1 || '-'`;
+  async function elevesDuGroupe(t, s, groupe) {
+    const g = groupeValide(groupe);
+    const titulaire = await titulaireNumeros(t, s, g);
+    const lignes = await t.q(`select e.code, e.nip_hash <> '' as nip, e.derniere_connexion, e.cree_le, n.numero
+      from eleves e left join numeros n on n.code = e.code and n.enseignant = $2 where ${dansGroupe}
+      order by n.numero nulls last, e.code`, [g, titulaire]);
+    return { ok: true, groupe: g, titulaire, eleves: lignes.map((r) => ({ code: r.code, initiales: r.code.slice(g.length + 1), numero: r.numero,
+      nipDefini: r.nip, derniereConnexion: iso(r.derniere_connexion), creeLe: iso(r.cree_le) })) };
+  }
+  /** Enregistre toute la numérotation d'un groupe d'un coup ({ code: numéro | null }) : permet d'échanger deux numéros. */
+  async function sauverNumeros(t, s, groupe, numeros) {
+    const g = groupeValide(groupe);
+    const titulaire = await titulaireNumeros(t, s, g);
+    if (!numeros || typeof numeros !== 'object' || Array.isArray(numeros)) throw erreur('Numéros invalides.');
+    await t.verrou();
+    const codes = new Set((await t.q(`select e.code from eleves e where ${dansGroupe}`, [g])).map((r) => r.code));
+    const vus = new Map();
+    const valeurs = [];
+    for (const [code, v] of Object.entries(numeros)) {
+      const c = String(code).trim().toUpperCase();
+      if (!codes.has(c)) throw erreur(`L'élève ${txt(c, 20)} n'est pas dans ce groupe.`);
+      if (v === null || v === '' || v === undefined) { valeurs.push([c, null]); continue; }
+      const n = Number(v);
+      if (!Number.isInteger(n) || n < 1 || n > 999) throw erreur(`Numéro invalide pour ${c} (1 à 999).`);
+      if (vus.has(n)) throw erreur(`Le numéro ${n} est donné à deux élèves (${vus.get(n)} et ${c}).`);
+      vus.set(n, c); valeurs.push([c, n]);
+    }
+    // les élèves non mentionnés gardent leur numéro : vérifier qu'il n'entre pas en conflit
+    const autres = await t.q(`select code, numero from numeros where enseignant = $2 and left(code, length($1) + 1) = $1 || '-'`, [g, titulaire]);
+    for (const r of autres) if (!(r.code in numeros) && vus.has(r.numero)) throw erreur(`Le numéro ${r.numero} est déjà celui de ${r.code}.`);
+    for (const [c, n] of valeurs) {
+      if (n === null) await t.q('delete from numeros where enseignant = $1 and code = $2', [titulaire, c]);
+      else await t.q(`insert into numeros (enseignant, code, numero) values ($1, $2, $3)
+        on conflict (enseignant, code) do update set numero = excluded.numero, modifie_le = now()`, [titulaire, c, n]);
+    }
+    return elevesDuGroupe(t, s, g);
+  }
+  /** { code: numéro } pour les groupes remis à une application (selon le titulaire de chaque groupe dans la matière). */
+  async function numerosPour(t, lignesGroupes) {
+    const o = {};
+    for (const g of lignesGroupes) {
+      (await t.q(`select code, numero from numeros where enseignant = $2 and left(code, length($1) + 1) = $1 || '-'`, [g.groupe, g.enseignant]))
+        .forEach((r) => { if (!(r.code in o)) o[r.code] = r.numero; });
+    }
+    return o;
+  }
+
   /* ================= Enseignants : accès aux espaces enseignants des applications ================= */
   const appsEnseignant = async (t, s) => (await lireApps(t)).filter((a) => a.actif && (s.role === 'admin' || s.matieres.includes(a.matiere)));
   async function lancerEnseignant(t, s, appId) {
     const a = (await appsEnseignant(t, s)).find((x) => x.id === String(appId || '').toLowerCase());
     if (!a) throw erreur('Tu n\'as pas accès à cette application.');
     if (!urlConfiguree(a.url)) throw erreur('L\'adresse de cette application n\'est pas encore configurée (onglet Applications).');
-    const groupes = sansDoublons((await lireGroupes(t)).filter((g) => g.matiere === a.matiere && (g.apps === '*' || g.apps.includes(a.id)) && (s.role === 'admin' || g.enseignant === s.id)).map((g) => g.groupe));
+    const lignes = (await lireGroupes(t)).filter((g) => g.matiere === a.matiere && (g.apps === '*' || g.apps.includes(a.id)) && (s.role === 'admin' || g.enseignant === s.id));
+    const groupes = sansDoublons(lignes.map((g) => g.groupe));
+    const nums = await numerosPour(t, lignes);   // numéros séquentiels : l'application s'en sert pour afficher et trier les élèves
     const maintenant = Date.now();
     return { ok: true, url: a.urlEns || (a.url + 'enseignant.html'),
-      token: signer({ aud: a.id, r: s.role === 'admin' ? 'a' : 't', id: s.id, nom: s.nom, groupes, iat: maintenant, exp: maintenant + DUREE_JETON_APP_ENS }) };
+      token: signer({ aud: a.id, r: s.role === 'admin' ? 'a' : 't', id: s.id, nom: s.nom, groupes, ...(Object.keys(nums).length ? { nums } : {}), iat: maintenant, exp: maintenant + DUREE_JETON_APP_ENS }) };
   }
 
   /* ================= Aiguillage (traiter_ du script) ================= */
@@ -531,6 +594,8 @@ export function creerActions({ cache, courriel, secret, env = process.env }) {
       case 'changePin':       return changerMonNip(t, s, req.nouveau);
       case 'studentInfo':     return infoEleve(t, s, req.code);
       case 'resetStudentPin': return reinitialiserNipEleve(t, s, req.code);
+      case 'listStudents':    return elevesDuGroupe(t, s, req.groupe);
+      case 'saveNumbers':     return sauverNumeros(t, s, req.groupe, req.numeros);
     }
     if (s.role !== 'admin') throw erreur('Action réservée à l\'administrateur.');
     switch (req.action) {
