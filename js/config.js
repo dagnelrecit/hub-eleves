@@ -19,6 +19,8 @@ const HOTE = typeof location === 'undefined' ? '' : location.hostname;
 export const SUR_VPS = HOTE === DOMAINE_VPS || HOTE.endsWith('.' + DOMAINE_VPS);
 if (!SUR_VPS && BASCULE_VPS && HOTE.endsWith('github.io')) {
   location.replace(URL_VPS + location.pathname.split('/').slice(2).join('/') + location.hash); // /hub-eleves/enseignant.html → /enseignant.html
+  // On arrête ici : sans cela, la page lancerait ses appels au serveur et Safari afficherait « Load failed » le temps de partir.
+  await new Promise(() => {});
 }
 
 /** Adresse utilisée par le site pour parler au serveur. */
