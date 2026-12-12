@@ -30,3 +30,17 @@ export const CONFIG = {
   NOM_APP: "Hub d'entraînement",
   SOUS_TITRE: 'Toutes tes applications, une seule connexion',
 };
+
+// Environnement de test (testhub / testalgebre.ecolenum.ca) : bandeau orange et onglet [TEST]. Aucun effet en production.
+if (typeof document !== 'undefined' && location.hostname.startsWith('test')) {
+  const marquer = () => {
+    if (!document.title.startsWith('[TEST]')) document.title = '[TEST] ' + document.title;
+    if (document.getElementById('bandeau-test')) return;
+    const b = document.createElement('div');
+    b.id = 'bandeau-test';
+    b.textContent = 'ENVIRONNEMENT DE TEST — données fictives';
+    b.style.cssText = 'position:sticky;top:0;z-index:99999;background:#e8590c;color:#fff;font:700 14px/1.2 system-ui,sans-serif;text-align:center;padding:6px;letter-spacing:.05em';
+    document.body.prepend(b);
+  };
+  if (document.body) marquer(); else document.addEventListener('DOMContentLoaded', marquer);
+}
