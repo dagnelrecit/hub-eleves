@@ -221,31 +221,70 @@ function ongletGroupes() {
   corps.querySelectorAll('[data-supprimer]').forEach((b) => deuxClics(b, async () => { const r = await apiT('deleteGroup', cle(b)); toast(r.comptes ? `Groupe supprimé (${r.comptes} compte(s) élève retiré(s)).` : 'Groupe supprimé.', 'ok'); charger(); }, 'Supprimer vraiment?'));
 }
 
-/* ---------- 🎓 Élèves : NIP oublié ---------- */
+/* ---------- 🎓 Élèves : liste par groupe, numéros séquentiels, NIP ---------- */
 function ongletEleves() {
   const corps = document.getElementById('corps');
+  const groupes = [...new Set(T.groupes.map((g) => g.groupe))].sort();
+  if (!groupes.length) { corps.innerHTML = '<div class="card"><p class="muted">Crée d\'abord un groupe (onglet 🏫 Groupes).</p></div>'; return; }
+  if (!groupes.includes(T.groupeEleves)) T.groupeEleves = groupes[0];
   corps.innerHTML = `
-    <form class="card form-inline" id="fEleve">
-      <h2>NIP oublié par un·e élève</h2>
-      <label>Code de l'élève<input name="code" maxlength="16" placeholder="ESL-201-DL" autocapitalize="characters" style="text-transform:uppercase" required></label>
-      <button class="btn btn-primary">Rechercher</button>
-      <p class="muted small">Le code est l'école, le groupe et les initiales (ex. <code>ESL-201-DL</code>). Tu peux réinitialiser le NIP d'un·e élève de tes groupes. Sa progression est conservée dans chaque application.</p>
-    </form>
-    <div id="resultatEleve"></div>`;
-  const f = corps.querySelector('#fEleve'), res = corps.querySelector('#resultatEleve');
-  f.addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    const code = f.code.value.trim().toUpperCase();
-    if (!O.RX_CODE.test(code)) { toast('Code invalide : école-groupe-initiales (ex. ESL-201-DL).', 'err'); return; }
-    try {
-      const r = await apiT('studentInfo', { code });
-      res.innerHTML = `<div class="card"><h2>${e(code)}</h2>
-        <p>${!r.existe ? 'Cet·te élève ne s\'est jamais connecté·e.' : r.nipDefini ? 'Un NIP est défini.' : 'Aucun NIP défini : l\'élève en choisira un à sa prochaine connexion.'}</p>
-        ${r.existe && r.nipDefini ? '<button class="btn btn-ghost danger" id="reset">Réinitialiser le NIP</button>' : ''}</div>`;
-      const b = res.querySelector('#reset');
-      if (b) deuxClics(b, async () => { await apiT('resetStudentPin', { code }); toast('NIP réinitialisé : l\'élève en choisira un nouveau.', 'ok'); res.innerHTML = ''; }, 'Réinitialiser vraiment?');
-    } catch (err) { res.innerHTML = ''; toast(err.message, 'err'); }
-  });
+    <div class="card form-inline">
+      <label>Groupe<select id="selGroupe">${groupes.map((g) => `<option value="${e(g)}" ${g === T.groupeEleves ? 'selected' : ''}>${e(nomGroupe(g))} (${e(g)})</option>`).join('')}</select></label>
+      <button class="btn btn-ghost" id="btnImprimer" type="button">🖨️ Imprimer la liste</button>
+      <p class="muted small">Donne à chaque élève le numéro de ta liste de classe : les applications affichent ensuite « n° 12 · ESL-201-DL » et classent les élèves dans cet ordre. Les numéros sont les tiens : un·e collègue du même groupe a sa propre numérotation.</p>
+    </div>
+    <div id="listeEleves"><p class="muted">Chargement…</p></div>`;
+  corps.querySelector('#selGroupe').onchange = (ev) => { T.groupeEleves = ev.target.value; chargerEleves(); };
+  corps.querySelector('#btnImprimer').onclick = () => window.print();
+  chargerEleves();
+}
+async function chargerEleves() {
+  const zone = document.getElementById('listeEleves');
+  try { afficherEleves(await apiT('listStudents', { groupe: T.groupeEleves })); }
+  catch (err) { zone.innerHTML = ''; toast(err.message, 'err'); }
+}
+function afficherEleves(r) {
+  const zone = document.getElementById('listeEleves');
+  const L = r.eleves;
+  const sansNum = L.filter((x) => !x.numero).length;
+  zone.innerHTML = `<div class="card"><h2>${e(nomGroupe(r.groupe))} · ${L.length} élève(s)</h2>
+    ${L.length ? `
+    <div class="form-inline">
+      <button class="btn btn-sm btn-ghost" id="btnSuite" ${sansNum ? '' : 'disabled'}>Numéroter les ${sansNum || ''} élève(s) sans numéro (à la suite)</button>
+      <button class="btn btn-sm btn-ghost" id="btnAlpha">Tout renuméroter (ordre alphabétique des initiales)</button>
+    </div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>N°</th><th>Élève</th><th>Compte</th><th>Dernière connexion</th><th></th></tr></thead><tbody>
+    ${L.map((x) => `<tr data-code="${e(x.code)}">
+      <td><input class="num-eleve" type="number" min="1" max="999" inputmode="numeric" value="${x.numero || ''}" aria-label="Numéro de ${e(x.code)}" style="width:4.5em"></td>
+      <td><b>${e(x.initiales)}</b> <span class="muted small">${e(x.code)}</span></td>
+      <td>${x.nipDefini ? '🔑 NIP défini' : '⚠️ aucun NIP (en choisira un à sa prochaine connexion)'}</td>
+      <td>${x.derniereConnexion ? e(O.fmtDate(x.derniereConnexion)) : '<span class="muted">jamais</span>'}</td>
+      <td class="actions-cell">${x.nipDefini ? '<button class="btn btn-sm btn-ghost danger" data-reset>Réinitialiser le NIP</button>' : ''}</td></tr>`).join('')}
+    </tbody></table></div>
+    <p class="form-error" id="errNum" role="alert"></p>
+    <button class="btn btn-primary" id="btnSauverNum">Enregistrer les numéros</button>
+    <p class="muted small">Les élèves apparaissent ici après leur première connexion au hub. Réinitialiser un NIP garde toute la progression : l'élève en choisit un nouveau à sa prochaine connexion.</p>`
+    : '<p class="muted">Aucun·e élève ne s\'est encore connecté·e dans ce groupe.</p>'}</div>`;
+  if (!L.length) return;
+  const champs = () => [...zone.querySelectorAll('tr[data-code]')].map((tr) => ({ code: tr.dataset.code, input: tr.querySelector('.num-eleve') }));
+  zone.querySelector('#btnSuite').onclick = () => {
+    const cs = champs(); let max = Math.max(0, ...cs.map((c) => Number(c.input.value) || 0));
+    cs.filter((c) => !c.input.value).sort((a, b) => a.code.localeCompare(b.code)).forEach((c) => { c.input.value = ++max; });
+    toast('Numéros proposés : vérifie puis enregistre.', 'info');
+  };
+  zone.querySelector('#btnAlpha').onclick = () => {
+    champs().sort((a, b) => a.code.localeCompare(b.code)).forEach((c, i) => { c.input.value = i + 1; });
+    toast('Numéros proposés par ordre alphabétique des initiales : ajuste au besoin selon ta liste, puis enregistre.', 'info', 4500);
+  };
+  zone.querySelector('#btnSauverNum').onclick = async () => {
+    const numeros = {}; champs().forEach((c) => { numeros[c.code] = c.input.value === '' ? null : Number(c.input.value); });
+    const err = zone.querySelector('#errNum'); err.textContent = '';
+    try { afficherEleves(await apiT('saveNumbers', { groupe: r.groupe, numeros })); toast('Numéros enregistrés.', 'ok'); }
+    catch (x) { err.textContent = x.message; }
+  };
+  zone.querySelectorAll('[data-reset]').forEach((b) => deuxClics(b, async () => {
+    await apiT('resetStudentPin', { code: b.closest('tr').dataset.code }); toast('NIP réinitialisé : l\'élève en choisira un nouveau.', 'ok'); chargerEleves();
+  }, 'Réinitialiser vraiment?'));
 }
 
 /* ---------- 🏛️ Écoles (administrateur) ---------- */
