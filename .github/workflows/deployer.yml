@@ -1,4 +1,4 @@
-# Tests à chaque poussée; déploiement sur le VPS (ecolenum.ca) quand « main » change.
+# Tests à chaque poussée; déploiement sur le VPS (ecolenum.ca) : « main » → production, « test » → environnement de test (testhub.ecolenum.ca).
 # Le déploiement reste ÉTEINT tant que la variable du dépôt DEPLOIEMENT_ACTIF ne vaut pas « oui »
 # (Settings › Secrets and variables › Actions › Variables). Voir infra/README.md.
 name: Tests et déploiement
@@ -9,7 +9,8 @@ on:
   workflow_dispatch:
 
 env:
-  APP: hub            # identifiant de l'application sur le VPS (/srv/apps/<APP>, ecolenum@<APP>, base <APP>)
+  # identifiant de l'application sur le VPS (/srv/apps/<APP>, ecolenum@<APP>, base <APP>) : testhub pour la branche « test »
+  APP: ${{ github.ref == 'refs/heads/test' && 'testhub' || 'hub' }}
 
 permissions:
   contents: read
@@ -46,9 +47,9 @@ jobs:
 
   deployer:
     needs: tests
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.DEPLOIEMENT_ACTIF == 'oui'
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test') && github.event_name != 'pull_request' && vars.DEPLOIEMENT_ACTIF == 'oui'
     runs-on: ubuntu-latest
-    concurrency: deploiement-${{ github.repository }}
+    concurrency: deploiement-${{ github.repository }}-${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - name: Préparer la version (site public + serveur)
