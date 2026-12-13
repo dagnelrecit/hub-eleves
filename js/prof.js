@@ -175,16 +175,25 @@ function ongletGroupes() {
   const corps = document.getElementById('corps');
   const actives = T.ecoles.filter((x) => x.actif);
   const proprios = (matiere) => [{ identifiant: 'admin', nom: 'Administrateur' }, ...T.enseignants.filter((x) => x.actif && (!matiere || (x.matieres || []).includes(matiere)))];
+  const enseigne = (id, matiere) => id === 'admin' || ((T.enseignants || []).find((x) => x.identifiant === id) || { matieres: [] }).matieres.includes(matiere);
+  // Matières que l'on pourrait ajouter à un groupe (affichées une seule fois par groupe : sur sa première ligne)
+  const premiereLigne = {};
+  const manquantes = (g) => {
+    if (premiereLigne[g.groupe]) return [];
+    premiereLigne[g.groupe] = true;
+    const deja = T.groupes.filter((x) => x.groupe === g.groupe).map((x) => x.matiere);
+    return T.matieres.filter((m) => !deja.includes(m.cle));
+  };
   corps.innerHTML = `
     <form class="card form-inline" id="fGroupe">
       <h2>Créer un groupe</h2>
       ${actives.length && T.matieres.length ? `
       <label>École<select name="ecole" required>${actives.map((x) => `<option value="${e(x.id)}">${e(x.nom)}</option>`).join('')}</select></label>
       <label>Numéro<input name="numero" inputmode="numeric" maxlength="4" placeholder="201" required></label>
-      <label>Matière<select name="matiere" required>${T.matieres.map((m) => `<option value="${e(m.cle)}">${e(m.nom)}</option>`).join('')}</select></label>
+      <div class="choix-matieres" role="group" aria-label="Matières"><span>Matières</span><div class="chips-ligne">${T.matieres.map((m) => `<label class="chip"><input type="checkbox" name="matiere" value="${e(m.cle)}" checked><span>${e(m.nom)}</span></label>`).join('')}</div></div>
       ${admin() ? `<label>Enseignant<select name="proprietaire">${proprios().map((p) => `<option value="${e(p.identifiant)}">${e(p.nom)}</option>`).join('')}</select></label>` : ''}
       <button class="btn btn-primary">Créer</button>
-      <p class="muted small">Les élèves entrent ce numéro avec leurs initiales. Un même groupe peut avoir un enseignant par matière (ex. le 201 en mathématique et en français) : les élèves gardent le même code. Toutes les applications de la matière sont offertes au départ; tu peux en retirer dans le tableau ci-dessous.</p>`
+      <p class="muted small">Les élèves entrent ce numéro avec leurs initiales. Un même groupe peut avoir un enseignant par matière (ex. le 201 en mathématique et en français) : les élèves gardent le même code et le même NIP. ${admin() ? 'L\'enseignant choisi reçoit les matières cochées qu\'il enseigne; change ensuite l\'enseignant de chaque matière dans le tableau ci-dessous.' : ''} « + Matière » ajoute une matière à un groupe existant. Toutes les applications de la matière sont offertes au départ; tu peux en retirer dans le tableau.</p>`
       : `<p class="mode-local">${admin() ? 'Crée d\'abord une école (onglet 🏛️ Écoles).' : 'Aucune école active ou aucune matière associée à ton compte : demande à l\'administrateur.'}</p>`}
     </form>
     <div class="card"><h2>${admin() ? 'Tous les groupes' : 'Mes groupes'}</h2>
@@ -197,15 +206,39 @@ function ongletGroupes() {
         <td>${admin() ? `<select data-reattribuer>${proprios(g.matiere).map((p) => `<option value="${e(p.identifiant)}" ${p.identifiant === g.enseignant ? 'selected' : ''}>${e(p.nom)}</option>`).join('')}</select>` : e(g.nomEnseignant)}</td>
         <td>${g.eleves}</td>
         <td>${apps.length > 1 ? `<span class="app-chips">${apps.map((a) => `<label><input type="checkbox" data-appcase="${e(a.id)}" ${g.applications === '*' || g.applications.includes(a.id) ? 'checked' : ''}> ${e(a.icone)} ${e(a.nom)}</label>`).join('')}</span>` : apps.map((a) => `${e(a.icone)} ${e(a.nom)}`).join(', ') || '<span class="muted">—</span>'}</td>
-        <td class="actions-cell"><button class="btn btn-sm btn-ghost danger" data-supprimer>Supprimer</button></td></tr>`; }).join('')}
+        <td class="actions-cell">${manquantes(g).map((m) => `<button class="btn btn-sm btn-ghost" data-ajoutmatiere="${e(m.cle)}" data-groupe="${e(g.groupe)}" data-proprio="${e(enseigne(g.enseignant, m.cle) ? g.enseignant : 'admin')}" title="Mêmes élèves, mêmes codes et NIP">+ ${e(m.nom)}</button>`).join('')}<button class="btn btn-sm btn-ghost danger" data-supprimer>Supprimer</button></td></tr>`; }).join('')}
       </tbody></table></div>` : '<p class="muted">Aucun groupe pour l\'instant.</p>'}
       <p class="muted small">« Supprimer » retire ce groupe pour cette matière. Quand le groupe n'a plus aucune matière, les comptes (NIP) des élèves sont aussi retirés. Les résultats restent dans chaque application : exporte-les ou efface-les là-bas au besoin.</p>
     </div>`;
   const f = corps.querySelector('#fGroupe');
   if (f.querySelector('[name=numero]')) f.addEventListener('submit', async (ev) => {
     ev.preventDefault();
-    const d = Object.fromEntries(new FormData(f));
-    try { await apiT('createGroup', d); toast(`Groupe ${d.numero} créé.`, 'ok'); charger(); } catch (err) { toast(err.message, 'err'); }
+    const fd = new FormData(f);
+    const d = Object.fromEntries(fd);
+    const mats = fd.getAll('matiere');
+    if (!mats.length) { toast('Coche au moins une matière.', 'err'); return; }
+    // Le 201 est le même groupe dans chaque matière : on le crée d'un coup pour chaque matière cochée.
+    const faites = [], erreurs = [];
+    for (const matiere of mats) {
+      try { await apiT('createGroup', { ...d, matiere }); faites.push(matiere); } catch (err) { erreurs.push(err.message); }
+    }
+    if (faites.length) toast(`Groupe ${d.numero} créé (${faites.map((m) => (T.matieres.find((x) => x.cle === m) || {}).nom || m).join(', ')}).`, 'ok');
+    if (erreurs.length) toast(erreurs.join(' '), 'err', 6000);
+    charger();
+  });
+  // Admin : un enseignant ne reçoit que les matières qu'il enseigne (les autres pastilles sont désactivées)
+  const selProprio = f.querySelector('[name=proprietaire]');
+  if (selProprio) selProprio.onchange = () => f.querySelectorAll('[name=matiere]').forEach((cb) => {
+    const ok = enseigne(selProprio.value, cb.value);
+    cb.disabled = !ok; cb.checked = ok; cb.closest('label').classList.toggle('chip-off', !ok);
+  });
+  // Ajouter une matière à un groupe qui existe déjà (mêmes élèves, mêmes codes et NIP)
+  corps.querySelectorAll('[data-ajoutmatiere]').forEach((b) => {
+    b.onclick = async () => {
+      const [ecole, numero] = b.dataset.groupe.split('-');
+      try { await apiT('createGroup', { ecole, numero, matiere: b.dataset.ajoutmatiere, ...(admin() ? { proprietaire: b.dataset.proprio } : {}) }); toast('Matière ajoutée au groupe.', 'ok'); charger(); }
+      catch (err) { toast(err.message, 'err', 5000); }
+    };
   });
   const cle = (b) => { const tr = b.closest('tr'); return { groupe: tr.dataset.g, matiere: tr.dataset.m }; };
   corps.querySelectorAll('[data-reattribuer]').forEach((sel) => { sel.onchange = async () => { try { await apiT('reassignGroup', { ...cle(sel), proprietaire: sel.value }); toast('Groupe réattribué.', 'ok'); charger(); } catch (err) { toast(err.message, 'err'); } }; });
