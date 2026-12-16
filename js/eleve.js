@@ -59,6 +59,7 @@ async function viewLogin() {
           </div>
           <div id="etapeNip" hidden>
             <p id="nipTitre" class="nip-titre"></p>
+            <label class="field" id="champCodeClasse"><span>Code de classe (donné par ton enseignant·e)</span><input id="inCodeClasse" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ex. K7M3Q" style="text-transform:uppercase;letter-spacing:.15em"></label>
             <label class="field"><span>NIP (4 chiffres)</span><input id="inNip" class="nip-input" type="password" inputmode="numeric" maxlength="4"></label>
             <label class="field" id="champNip2"><span>Confirme ton NIP</span><input id="inNip2" class="nip-input" type="password" inputmode="numeric" maxlength="4"></label>
             <button class="btn btn-primary btn-lg" type="submit" id="btnEntrer">Entrer</button>
@@ -87,9 +88,10 @@ async function viewLogin() {
     if (etape === 'nip') {
       const premiere = mode === 'register', nom = e(O.codeAffiche(state.etapeNip.code));
       $('nipTitre').innerHTML = premiere
-        ? `Première connexion pour <b>${nom}</b> 🎉<br>Choisis un NIP de 4 chiffres. <b>Garde-le secret</b> : il protège ta progression.`
+        ? `Première connexion pour <b>${nom}</b> 🎉<br>${state.etapeNip.libre ? 'C' : 'Entre le <b>code de classe</b>, puis c'}hoisis un NIP de 4 chiffres. <b>Garde-le secret</b> : il protège ta progression.`
         : `Bon retour, <b>${nom}</b>!<br>Entre ton NIP.`;
-      $('champNip2').hidden = !premiere; $('inNip').value = ''; $('inNip2').value = ''; $('btnNipOublie').hidden = premiere; $('inNip').focus();
+      $('champNip2').hidden = !premiere; $('champCodeClasse').hidden = !premiere || state.etapeNip.libre; $('inNip').value = ''; $('inNip2').value = ''; $('inCodeClasse').value = ''; $('btnNipOublie').hidden = premiere;
+      (premiere && !state.etapeNip.libre ? $('inCodeClasse') : $('inNip')).focus();
     }
   };
   async function validerCode(codeImpose) {
@@ -105,7 +107,8 @@ async function viewLogin() {
     try {
       const r = await O.api('studentCheck', { code }, 10000);
       if (!r.groupeExiste) throw Object.assign(new Error('Ce groupe n\'existe pas dans cette école. Vérifie le numéro avec ton enseignant·e.'), { serveur: true });
-      state.etapeNip = { code, mode: r.nipDefini ? 'login' : 'register' };
+      if (r.retire) throw Object.assign(new Error('Ce compte a été retiré du groupe. Si c\'est une erreur, vois avec ton enseignant·e.'), { serveur: true });
+      state.etapeNip = { code, mode: r.nipDefini ? 'login' : 'register', libre: !!r.codeLibre };
       montrer('nip', state.etapeNip.mode);
     } catch (x) { err(x.serveur ? x.message : 'Impossible de joindre le serveur. Vérifie ta connexion Internet.', $('inGroupe')); }
     finally { btn.disabled = false; btn.textContent = 'Continuer →'; }
@@ -114,16 +117,18 @@ async function viewLogin() {
     const nip = $('inNip').value.trim();
     if (!/^\d{4}$/.test(nip)) return err('Ton NIP contient exactement 4 chiffres.', $('inNip'));
     const { code, mode } = state.etapeNip;
+    const codeClasse = $('inCodeClasse').value.trim();
+    if (mode === 'register' && !codeClasse && !state.etapeNip.libre) return err('Entre le code de classe donné par ton enseignant·e.', $('inCodeClasse'));
     if (mode === 'register' && $('inNip2').value.trim() !== nip) return err('Les deux NIP ne sont pas identiques.', $('inNip2'));
     const btn = $('btnEntrer'); btn.disabled = true; btn.textContent = 'Connexion…';
     try {
-      const r = await O.api(mode === 'register' ? 'studentRegister' : 'studentLogin', { code, pin: nip }, 15000);
+      const r = await O.api(mode === 'register' ? 'studentRegister' : 'studentLogin', mode === 'register' ? { code, pin: nip, codeClasse } : { code, pin: nip }, 15000);
       store.set('hub:jeton:' + code, r.token);
       const codes = codesRecents().filter((c) => c !== code); codes.unshift(code); store.set('hub:codes', codes.slice(0, 8));
       state.code = code; state.apps = r.apps || [];
       session.set('hub:session', code);
       viewAccueil();
-    } catch (x) { err(x.serveur ? x.message : 'Impossible de joindre le serveur. Réessaie dans un instant.', $('inNip')); }
+    } catch (x) { err(x.serveur ? x.message : 'Impossible de joindre le serveur. Réessaie dans un instant.', x.serveur && /code de classe|inscriptions/i.test(x.message) ? $('inCodeClasse') : $('inNip')); }
     finally { btn.disabled = false; btn.textContent = 'Entrer'; }
   }
   $('loginForm').addEventListener('input', () => { const c = lireCode().code; $('apercuCode').textContent = c ? O.codeAffiche(c) : '—'; $('loginError').textContent = ''; });

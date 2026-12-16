@@ -41,6 +41,7 @@ function normaliser(v, cle) {
     delete c.iat; delete c.exp; return { jetonSigne: normaliser(c) };
   }
   if (cle === 'creeLe') return '<date>';
+  if (cle === 'codeClasse' || cle === 'inscriptions' || cle === 'libre') return undefined; // ajouts du serveur (code de classe)
   if (cle === 'error' && MESSAGES_ADAPTES.some((r) => r.test(v))) return '<message adapté>';
   return v;
 }
@@ -48,7 +49,13 @@ const ancien = {}, nouveau = {};
 let n = 0;
 async function pas(nom, action, p = {}) {
   n++;
-  const pa = typeof p === 'function' ? p(ancien) : p, pn = typeof p === 'function' ? p(nouveau) : p;
+  const pa = typeof p === 'function' ? p(ancien) : p;
+  let pn = typeof p === 'function' ? p(nouveau) : p;
+  if (action === 'studentRegister') { // ajout du serveur : le code de classe (le script Google l'ignore)
+    const g = String(pn.code || '').toUpperCase().split('-').slice(0, 2).join('-');
+    const r = await bd.un('select code from codes_classe where groupe = $1', [g]);
+    pn = { ...pn, codeClasse: r ? r.code : '' };
+  }
   const a = G.call(action, pa), b = await appeler({ action, ...pn });
   const ja = JSON.stringify(normaliser(a)), jb = JSON.stringify(normaliser(b));
   ok(n + '. ' + nom, ja === jb, { script: a, serveur: b });

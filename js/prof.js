@@ -197,7 +197,7 @@ function ongletGroupes() {
       : `<p class="mode-local">${admin() ? 'Crée d\'abord une école (onglet 🏛️ Écoles).' : 'Aucune école active ou aucune matière associée à ton compte : demande à l\'administrateur.'}</p>`}
     </form>
     <div class="card"><h2>${admin() ? 'Tous les groupes' : 'Mes groupes'}</h2>
-      ${T.groupes.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Groupe</th><th>Matière</th><th>Enseignant</th><th>Élèves</th><th>Applications offertes</th><th></th></tr></thead><tbody>
+      ${T.groupes.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Groupe</th><th>Matière</th><th>Enseignant</th><th>Élèves</th><th>Code de classe</th><th>Applications offertes</th><th></th></tr></thead><tbody>
       ${T.groupes.slice().sort((a, b) => (a.groupe + a.matiere).localeCompare(b.groupe + b.matiere)).map((g) => {
         const apps = T.apps.filter((a) => a.matiere === g.matiere && a.actif);
         return `<tr data-g="${e(g.groupe)}" data-m="${e(g.matiere)}">
@@ -205,6 +205,7 @@ function ongletGroupes() {
         <td>${e(g.matiereNom)}</td>
         <td>${admin() ? `<select data-reattribuer>${proprios(g.matiere).map((p) => `<option value="${e(p.identifiant)}" ${p.identifiant === g.enseignant ? 'selected' : ''}>${e(p.nom)}</option>`).join('')}</select>` : e(g.nomEnseignant)}</td>
         <td>${g.eleves}</td>
+        <td><button class="link code-classe" data-voircode="${e(g.groupe)}" title="Gérer dans l'onglet 🎓 Élèves">${e(g.codeClasse || '')}</button>${g.inscriptions === false ? ' <span title="Inscriptions fermées">🔒</span>' : ''}${g.libre ? ' <span class="muted small">(libre)</span>' : ''}</td>
         <td>${apps.length > 1 ? `<span class="app-chips">${apps.map((a) => `<label><input type="checkbox" data-appcase="${e(a.id)}" ${g.applications === '*' || g.applications.includes(a.id) ? 'checked' : ''}> ${e(a.icone)} ${e(a.nom)}</label>`).join('')}</span>` : apps.map((a) => `${e(a.icone)} ${e(a.nom)}`).join(', ') || '<span class="muted">—</span>'}</td>
         <td class="actions-cell">${manquantes(g).map((m) => `<button class="btn btn-sm btn-ghost" data-ajoutmatiere="${e(m.cle)}" data-groupe="${e(g.groupe)}" data-proprio="${e(enseigne(g.enseignant, m.cle) ? g.enseignant : 'admin')}" title="Mêmes élèves, mêmes codes et NIP">+ ${e(m.nom)}</button>`).join('')}<button class="btn btn-sm btn-ghost danger" data-supprimer>Supprimer</button></td></tr>`; }).join('')}
       </tbody></table></div>` : '<p class="muted">Aucun groupe pour l\'instant.</p>'}
@@ -240,6 +241,7 @@ function ongletGroupes() {
       catch (err) { toast(err.message, 'err', 5000); }
     };
   });
+  corps.querySelectorAll('[data-voircode]').forEach((b) => { b.onclick = () => { T.groupeEleves = b.dataset.voircode; T.tab = 'eleves'; vueTableau(); }; });
   const cle = (b) => { const tr = b.closest('tr'); return { groupe: tr.dataset.g, matiere: tr.dataset.m }; };
   corps.querySelectorAll('[data-reattribuer]').forEach((sel) => { sel.onchange = async () => { try { await apiT('reassignGroup', { ...cle(sel), proprietaire: sel.value }); toast('Groupe réattribué.', 'ok'); charger(); } catch (err) { toast(err.message, 'err'); } }; });
   corps.querySelectorAll('[data-appcase]').forEach((cb) => {
@@ -254,7 +256,17 @@ function ongletGroupes() {
   corps.querySelectorAll('[data-supprimer]').forEach((b) => deuxClics(b, async () => { const r = await apiT('deleteGroup', cle(b)); toast(r.comptes ? `Groupe supprimé (${r.comptes} compte(s) élève retiré(s)).` : 'Groupe supprimé.', 'ok'); charger(); }, 'Supprimer vraiment?'));
 }
 
-/* ---------- 🎓 Élèves : liste par groupe, numéros séquentiels, NIP ---------- */
+/* ---------- 🎓 Élèves : code de classe, liste par groupe, numéros séquentiels, NIP, retraits ---------- */
+/** Le code de classe en très gros, à projeter au tableau (Échap ou clic pour fermer). */
+function projeterCode(groupe, code) {
+  const d = document.createElement('div');
+  d.className = 'projection-code'; d.tabIndex = 0; d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', 'Code de classe');
+  d.innerHTML = `<p>${e(nomGroupe(groupe))} : code de classe</p><p class="projection-valeur">${e(code)}</p><p class="small">Va sur ${e(location.host)}, entre ton groupe et tes initiales, puis ce code.</p><p class="small muted">Clique ou appuie sur Échap pour fermer.</p>`;
+  const fermer = () => { d.remove(); document.removeEventListener('keydown', touche); };
+  const touche = (ev) => { if (ev.key === 'Escape') fermer(); };
+  d.onclick = fermer; document.addEventListener('keydown', touche);
+  document.body.append(d); d.focus();
+}
 function ongletEleves() {
   const corps = document.getElementById('corps');
   const groupes = [...new Set(T.groupes.map((g) => g.groupe))].sort();
@@ -280,7 +292,18 @@ function afficherEleves(r) {
   const zone = document.getElementById('listeEleves');
   const L = r.eleves;
   const sansNum = L.filter((x) => !x.numero).length;
-  zone.innerHTML = `<div class="card"><h2>${e(nomGroupe(r.groupe))} · ${L.length} élève(s)</h2>
+  const R = r.retires || [];
+  zone.innerHTML = `<div class="card carte-code-classe">
+      <div><p class="muted small">Code de classe du groupe ${e(r.groupe)}</p><p class="code-classe-grand">${e(r.codeClasse)}</p></div>
+      <div class="form-inline">
+        <button class="btn btn-sm btn-ghost" id="btnProjeter" type="button">📽️ Afficher en grand</button>
+        <button class="btn btn-sm btn-ghost" id="btnNouveauCode" type="button">🔄 Nouveau code</button>
+        <label class="chip"><input type="checkbox" id="cbInscriptions" ${r.inscriptions ? 'checked' : ''}><span>Inscriptions ouvertes</span></label>
+        <label class="chip" title="Pour un groupe ouvert à tous (ex. HOME) : les élèves s'inscrivent sans code"><input type="checkbox" id="cbLibre" ${r.libre ? 'checked' : ''}><span>Inscription libre (sans code)</span></label>
+      </div>
+      <p class="muted small">Les élèves entrent ce code à leur <b>première connexion</b> (et quand tu réinitialises leur NIP). Ceux qui ont déjà un compte n'en ont pas besoin. Change le code s'il circule hors de la classe; ferme les inscriptions quand tout le groupe est inscrit. Le code est le même pour toutes les matières du groupe.</p>
+    </div>
+    <div class="card"><h2>${e(nomGroupe(r.groupe))} · ${L.length} élève(s)</h2>
     ${L.length ? `
     <div class="form-inline">
       <button class="btn btn-sm btn-ghost" id="btnSuite" ${sansNum ? '' : 'disabled'}>Numéroter les ${sansNum || ''} élève(s) sans numéro (à la suite)</button>
@@ -292,12 +315,44 @@ function afficherEleves(r) {
       <td><b>${e(x.initiales)}</b> <span class="muted small">${e(x.code)}</span></td>
       <td>${x.nipDefini ? '🔑 NIP défini' : '⚠️ aucun NIP (en choisira un à sa prochaine connexion)'}</td>
       <td>${x.derniereConnexion ? e(O.fmtDate(x.derniereConnexion)) : '<span class="muted">jamais</span>'}</td>
-      <td class="actions-cell">${x.nipDefini ? '<button class="btn btn-sm btn-ghost danger" data-reset>Réinitialiser le NIP</button>' : ''}</td></tr>`).join('')}
+      <td class="actions-cell">${x.nipDefini ? '<button class="btn btn-sm btn-ghost" data-reset>Réinitialiser le NIP</button>' : ''}<button class="btn btn-sm btn-ghost danger" data-retirer>Retirer du groupe</button></td></tr>`).join('')}
     </tbody></table></div>
     <p class="form-error" id="errNum" role="alert"></p>
     <button class="btn btn-primary" id="btnSauverNum">Enregistrer les numéros</button>
-    <p class="muted small">Les élèves apparaissent ici après leur première connexion au hub. Réinitialiser un NIP garde toute la progression : l'élève en choisit un nouveau à sa prochaine connexion.</p>`
-    : '<p class="muted">Aucun·e élève ne s\'est encore connecté·e dans ce groupe.</p>'}</div>`;
+    <p class="muted small">Les élèves apparaissent ici après leur première connexion au hub. Réinitialiser un NIP garde toute la progression : l'élève en choisit un nouveau à sa prochaine connexion (avec le code de classe).
+      « Retirer du groupe » (élève parti ou inscrit par erreur) bloque son compte et le cache des listes et des statistiques des applications; ses résultats sont conservés et tu peux le restaurer.</p>`
+    : '<p class="muted">Aucun·e élève ne s\'est encore connecté·e dans ce groupe.</p>'}
+    ${R.length ? `<details class="retires"><summary>Élèves retirés (${R.length})</summary>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Élève</th><th>Retiré le</th><th>Par</th><th></th></tr></thead><tbody>
+      ${R.map((x) => `<tr data-code="${e(x.code)}"><td><b>${e(x.initiales)}</b> <span class="muted small">${e(x.code)}</span></td><td>${e(O.fmtDate(x.retireLe))}</td><td>${e(x.retirePar)}</td>
+        <td class="actions-cell"><button class="btn btn-sm btn-ghost" data-restaurer>Restaurer</button>${admin() ? '<button class="btn btn-sm btn-ghost danger" data-purger>Supprimer définitivement</button>' : ''}</td></tr>`).join('')}
+      </tbody></table></div>
+      ${admin() ? '<p class="muted small">« Supprimer définitivement » efface le compte et toutes ses données dans chaque application (résultats, minitests, progression). Impossible à annuler.</p>' : ''}</details>` : ''}</div>`;
+  zone.querySelector('#btnProjeter').onclick = () => projeterCode(r.groupe, r.codeClasse);
+  deuxClics(zone.querySelector('#btnNouveauCode'), async () => {
+    try { const x = await apiT('newClassCode', { groupe: r.groupe }); toast(`Nouveau code : ${x.codeClasse}. L'ancien ne fonctionne plus.`, 'ok', 5000); chargerEleves(); }
+    catch (err) { toast(err.message, 'err'); }
+  }, 'Changer le code?');
+  zone.querySelector('#cbLibre').onchange = async (ev) => {
+    try { const x = await apiT('setRegistration', { groupe: r.groupe, libre: ev.target.checked }); toast(x.libre ? 'Inscription libre : aucun code demandé dans ce groupe.' : 'Le code de classe est de nouveau exigé.', 'ok', 4000); }
+    catch (err) { ev.target.checked = !ev.target.checked; toast(err.message, 'err'); }
+  };
+  zone.querySelector('#cbInscriptions').onchange = async (ev) => {
+    try { const x = await apiT('setRegistration', { groupe: r.groupe, ouvertes: ev.target.checked }); toast(x.inscriptions ? 'Inscriptions ouvertes.' : 'Inscriptions fermées : aucun nouveau compte dans ce groupe.', 'ok'); }
+    catch (err) { ev.target.checked = !ev.target.checked; toast(err.message, 'err'); }
+  };
+  zone.querySelectorAll('[data-restaurer]').forEach((b) => { b.onclick = async () => {
+    try { await apiT('restoreStudent', { code: b.closest('tr').dataset.code }); toast('Élève restauré (redonne-lui son numéro au besoin).', 'ok'); chargerEleves(); }
+    catch (err) { toast(err.message, 'err'); }
+  }; });
+  zone.querySelectorAll('[data-purger]').forEach((b) => deuxClics(b, async () => {
+    const r2 = await apiT('purgeStudent', { code: b.closest('tr').dataset.code }, 120000);
+    toast(`Élève supprimé définitivement (${r2.supprimees} donnée(s) effacée(s) dans les applications).`, 'ok', 5000); chargerEleves();
+  }, 'Effacer tout? Irréversible'));
+  zone.querySelectorAll('[data-retirer]').forEach((b) => deuxClics(b, async () => {
+    try { await apiT('removeStudent', { code: b.closest('tr').dataset.code }); toast('Élève retiré du groupe. Tu peux le restaurer plus bas.', 'ok'); chargerEleves(); }
+    catch (err) { toast(err.message, 'err'); }
+  }, 'Retirer vraiment?'));
   if (!L.length) return;
   const champs = () => [...zone.querySelectorAll('tr[data-code]')].map((tr) => ({ code: tr.dataset.code, input: tr.querySelector('.num-eleve') }));
   zone.querySelector('#btnSuite').onclick = () => {
