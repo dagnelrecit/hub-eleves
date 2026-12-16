@@ -324,8 +324,9 @@ function afficherEleves(r) {
     ${R.length ? `<details class="retires"><summary>Élèves retirés (${R.length})</summary>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Élève</th><th>Retiré le</th><th>Par</th><th></th></tr></thead><tbody>
       ${R.map((x) => `<tr data-code="${e(x.code)}"><td><b>${e(x.initiales)}</b> <span class="muted small">${e(x.code)}</span></td><td>${e(O.fmtDate(x.retireLe))}</td><td>${e(x.retirePar)}</td>
-        <td class="actions-cell"><button class="btn btn-sm btn-ghost" data-restaurer>Restaurer</button></td></tr>`).join('')}
-      </tbody></table></div></details>` : ''}</div>`;
+        <td class="actions-cell"><button class="btn btn-sm btn-ghost" data-restaurer>Restaurer</button>${admin() ? '<button class="btn btn-sm btn-ghost danger" data-purger>Supprimer définitivement</button>' : ''}</td></tr>`).join('')}
+      </tbody></table></div>
+      ${admin() ? '<p class="muted small">« Supprimer définitivement » efface le compte et toutes ses données dans chaque application (résultats, minitests, progression). Impossible à annuler.</p>' : ''}</details>` : ''}</div>`;
   zone.querySelector('#btnProjeter').onclick = () => projeterCode(r.groupe, r.codeClasse);
   deuxClics(zone.querySelector('#btnNouveauCode'), async () => {
     try { const x = await apiT('newClassCode', { groupe: r.groupe }); toast(`Nouveau code : ${x.codeClasse}. L'ancien ne fonctionne plus.`, 'ok', 5000); chargerEleves(); }
@@ -339,6 +340,10 @@ function afficherEleves(r) {
     try { await apiT('restoreStudent', { code: b.closest('tr').dataset.code }); toast('Élève restauré (redonne-lui son numéro au besoin).', 'ok'); chargerEleves(); }
     catch (err) { toast(err.message, 'err'); }
   }; });
+  zone.querySelectorAll('[data-purger]').forEach((b) => deuxClics(b, async () => {
+    const r2 = await apiT('purgeStudent', { code: b.closest('tr').dataset.code }, 120000);
+    toast(`Élève supprimé définitivement (${r2.supprimees} donnée(s) effacée(s) dans les applications).`, 'ok', 5000); chargerEleves();
+  }, 'Effacer tout? Irréversible'));
   zone.querySelectorAll('[data-retirer]').forEach((b) => deuxClics(b, async () => {
     try { await apiT('removeStudent', { code: b.closest('tr').dataset.code }); toast('Élève retiré du groupe. Tu peux le restaurer plus bas.', 'ok'); chargerEleves(); }
     catch (err) { toast(err.message, 'err'); }

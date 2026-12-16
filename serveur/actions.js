@@ -40,7 +40,7 @@ const sansDoublons = (l) => l.filter((x, i, a) => a.indexOf(x) === i);
 const nouveauCodeClasse = () => Array.from({ length: LONGUEUR_CODE }, () => ALPHABET_CODE[randomInt(ALPHABET_CODE.length)]).join('');
 const normaliserCodeClasse = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
 
-export function creerActions({ cache, courriel, secret, env = process.env }) {
+export function creerActions({ cache, courriel, secret, env = process.env, fetchImpl = globalThis.fetch }) {
   /* ---------- lecture des « onglets » ---------- */
   const lireEcoles = async (t) => (await t.q('select id, nom, active from ecoles order by rang')).map((r) => ({ id: r.id, nom: r.nom.trim(), actif: r.active }));
   const lireApps = async (t) => (await t.q('select * from applications order by coalesce(nullif(ordre, 0), 99), rang')).map((r) => {
@@ -570,6 +570,40 @@ export function creerActions({ cache, courriel, secret, env = process.env }) {
     return { ok: true };
   }
 
+  /**
+   * Suppression définitive (administrateur) d'un élève déjà retiré : chaque application efface ses données
+   * (tentatives, remises, progression…), puis le hub efface le compte. Si une application ne répond pas,
+   * le compte reste retiré dans le hub et l'administrateur peut réessayer.
+   */
+  async function supprimerDefinitivement(t, s, code) {
+    if (s.role !== 'admin') throw erreur('Action réservée à l\'administrateur.');
+    const c = codeEleveValide(code);
+    const el = await trouverEleve(t, c.code);
+    if (!el) throw erreur('Élève introuvable.');
+    if (!el.retire) throw erreur('Retire d\'abord l\'élève du groupe.');
+    const apps = (await lireApps(t)).filter((a) => urlConfiguree(a.url));
+    const echecs = [];
+    let supprimees = 0;
+    for (const a of apps) {
+      if (!/^https:\/\/[a-z0-9-]+\.ecolenum\.ca\//.test(a.url)) { echecs.push(a.nom + ' (pas sur ecolenum.ca)'); continue; }
+      const maintenant = Date.now();
+      const token = signer({ aud: a.id, r: 'a', id: ADMIN, nom: 'Administrateur', groupes: [], iat: maintenant, exp: maintenant + 120000 });
+      try {
+        const rep = await fetchImpl(a.url + 'api', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'purgeStudents', token, codes: [c.code] }), signal: AbortSignal.timeout(15000) });
+        const r = await rep.json();
+        if (!r.ok) throw new Error(r.error || 'refus');
+        supprimees += Number(r.supprimees) || 0;
+      } catch (x) { echecs.push(a.nom + ' (' + txt(x.message, 80) + ')'); }
+    }
+    if (echecs.length) throw erreur('Suppression incomplète : ' + echecs.join(', ') + '. L\'élève reste retiré; réessaie plus tard.');
+    await t.verrou();
+    await t.q('delete from numeros where code = $1', [c.code]);
+    await t.q('delete from eleves where code = $1', [c.code]);
+    await cache.remove('echecs_el_' + c.code);
+    return { ok: true, supprimees };
+  }
+
   /* ================= Élèves d'un groupe et numéros séquentiels (propres à chaque enseignant) ================= */
   /** Qui « possède » la numérotation d'un groupe : l'enseignant lui-même; pour l'admin, le titulaire du groupe (1re matière). */
   async function titulaireNumeros(t, s, groupe, matiere) {
@@ -683,6 +717,7 @@ export function creerActions({ cache, courriel, secret, env = process.env }) {
     }
     if (s.role !== 'admin') throw erreur('Action réservée à l\'administrateur.');
     switch (req.action) {
+      case 'purgeStudent':    return supprimerDefinitivement(t, s, req.code);
       case 'reassignGroup':   return reattribuerGroupe(t, req.groupe, req.matiere, req.proprietaire);
       case 'listTeachers':    return { ok: true, enseignants: await listeEnseignants(t) };
       case 'saveTeacher':     return sauverEnseignant(t, req);

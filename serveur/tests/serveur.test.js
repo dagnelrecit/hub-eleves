@@ -91,6 +91,25 @@ try {
   ok('enseignant : retirer un élève de son groupe', (await call('removeStudent', { token: P, code: 'ESL-201-MC' })).ok);
   ok('enseignant : élève d\'un autre groupe refusé', !(await call('removeStudent', { token: P, code: 'ESL-202-XX' })).ok);
   ok('enseignant : code d\'un autre groupe refusé', !(await call('newClassCode', { token: P, groupe: 'ESL-202' })).ok);
+  // Suppression définitive (admin) : chaque application efface ses données, puis le hub
+  const appels = [];
+  let reponseApp = { ok: true, supprimees: 7 };
+  const avecFetch = creerActions({ cache: creerCache(bd), courriel: { async envoyer() { return true; } }, secret: SECRET, env: {},
+    fetchImpl: async (url, o) => { appels.push({ url, corps: JSON.parse(o.body) }); return { json: async () => reponseApp }; } });
+  const { appeler: appelerF } = creerServeur({ nom: 'hub', bd, traiter: avecFetch.traiter });
+  await bd.q(`update applications set url = 'https://algebre.ecolenum.ca/' where id = 'algebre'`);
+  await bd.q(`update applications set url = '' where id <> 'algebre'`);
+  ok('suppression définitive : enseignant refusé', !(await appelerF({ action: 'purgeStudent', token: P, code: 'ESL-201-MC' })).ok);
+  ok('suppression définitive : élève non retiré refusé', /Retire/.test((await appelerF({ action: 'purgeStudent', token: A, code: 'ESL-201-AB' })).error || ''));
+  reponseApp = { ok: false, error: 'panne' };
+  const echec = await appelerF({ action: 'purgeStudent', token: A, code: 'ESL-201-MC' });
+  ok('suppression définitive : appli en panne → élève gardé', !echec.ok && /Algèbre/.test(echec.error) && !!(await bd.un(`select 1 from eleves where code = 'ESL-201-MC'`)), echec);
+  reponseApp = { ok: true, supprimees: 7 };
+  appels.length = 0;
+  const pur = await appelerF({ action: 'purgeStudent', token: A, code: 'esl-201-mc' });
+  const jp = appels[0] && lireJeton(appels[0].corps.token, SECRET, { aud: 'algebre' });
+  ok('suppression définitive : appel signé à l\'appli puis compte effacé', pur.ok && pur.supprimees === 7 && appels.length === 1 && appels[0].url === 'https://algebre.ecolenum.ca/api'
+    && appels[0].corps.action === 'purgeStudents' && appels[0].corps.codes.join() === 'ESL-201-MC' && jp && jp.r === 'a' && !(await bd.un(`select 1 from eleves where code = 'ESL-201-MC'`)), { pur, appels });
   ok('session : jeton trop long refusé', !(await call('whoami', { token: 'x'.repeat(200) })).ok);
 } catch (e) { console.error(e); ok('exception', false); }
 await detruire();
