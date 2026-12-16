@@ -205,7 +205,7 @@ function ongletGroupes() {
         <td>${e(g.matiereNom)}</td>
         <td>${admin() ? `<select data-reattribuer>${proprios(g.matiere).map((p) => `<option value="${e(p.identifiant)}" ${p.identifiant === g.enseignant ? 'selected' : ''}>${e(p.nom)}</option>`).join('')}</select>` : e(g.nomEnseignant)}</td>
         <td>${g.eleves}</td>
-        <td><button class="link code-classe" data-voircode="${e(g.groupe)}" title="Gérer dans l'onglet 🎓 Élèves">${e(g.codeClasse || '')}</button>${g.inscriptions === false ? ' <span title="Inscriptions fermées">🔒</span>' : ''}</td>
+        <td><button class="link code-classe" data-voircode="${e(g.groupe)}" title="Gérer dans l'onglet 🎓 Élèves">${e(g.codeClasse || '')}</button>${g.inscriptions === false ? ' <span title="Inscriptions fermées">🔒</span>' : ''}${g.libre ? ' <span class="muted small">(libre)</span>' : ''}</td>
         <td>${apps.length > 1 ? `<span class="app-chips">${apps.map((a) => `<label><input type="checkbox" data-appcase="${e(a.id)}" ${g.applications === '*' || g.applications.includes(a.id) ? 'checked' : ''}> ${e(a.icone)} ${e(a.nom)}</label>`).join('')}</span>` : apps.map((a) => `${e(a.icone)} ${e(a.nom)}`).join(', ') || '<span class="muted">—</span>'}</td>
         <td class="actions-cell">${manquantes(g).map((m) => `<button class="btn btn-sm btn-ghost" data-ajoutmatiere="${e(m.cle)}" data-groupe="${e(g.groupe)}" data-proprio="${e(enseigne(g.enseignant, m.cle) ? g.enseignant : 'admin')}" title="Mêmes élèves, mêmes codes et NIP">+ ${e(m.nom)}</button>`).join('')}<button class="btn btn-sm btn-ghost danger" data-supprimer>Supprimer</button></td></tr>`; }).join('')}
       </tbody></table></div>` : '<p class="muted">Aucun groupe pour l\'instant.</p>'}
@@ -299,6 +299,7 @@ function afficherEleves(r) {
         <button class="btn btn-sm btn-ghost" id="btnProjeter" type="button">📽️ Afficher en grand</button>
         <button class="btn btn-sm btn-ghost" id="btnNouveauCode" type="button">🔄 Nouveau code</button>
         <label class="chip"><input type="checkbox" id="cbInscriptions" ${r.inscriptions ? 'checked' : ''}><span>Inscriptions ouvertes</span></label>
+        <label class="chip" title="Pour un groupe ouvert à tous (ex. HOME) : les élèves s'inscrivent sans code"><input type="checkbox" id="cbLibre" ${r.libre ? 'checked' : ''}><span>Inscription libre (sans code)</span></label>
       </div>
       <p class="muted small">Les élèves entrent ce code à leur <b>première connexion</b> (et quand tu réinitialises leur NIP). Ceux qui ont déjà un compte n'en ont pas besoin. Change le code s'il circule hors de la classe; ferme les inscriptions quand tout le groupe est inscrit. Le code est le même pour toutes les matières du groupe.</p>
     </div>
@@ -332,6 +333,10 @@ function afficherEleves(r) {
     try { const x = await apiT('newClassCode', { groupe: r.groupe }); toast(`Nouveau code : ${x.codeClasse}. L'ancien ne fonctionne plus.`, 'ok', 5000); chargerEleves(); }
     catch (err) { toast(err.message, 'err'); }
   }, 'Changer le code?');
+  zone.querySelector('#cbLibre').onchange = async (ev) => {
+    try { const x = await apiT('setRegistration', { groupe: r.groupe, libre: ev.target.checked }); toast(x.libre ? 'Inscription libre : aucun code demandé dans ce groupe.' : 'Le code de classe est de nouveau exigé.', 'ok', 4000); }
+    catch (err) { ev.target.checked = !ev.target.checked; toast(err.message, 'err'); }
+  };
   zone.querySelector('#cbInscriptions').onchange = async (ev) => {
     try { const x = await apiT('setRegistration', { groupe: r.groupe, ouvertes: ev.target.checked }); toast(x.inscriptions ? 'Inscriptions ouvertes.' : 'Inscriptions fermées : aucun nouveau compte dans ce groupe.', 'ok'); }
     catch (err) { ev.target.checked = !ev.target.checked; toast(err.message, 'err'); }

@@ -41,7 +41,7 @@ function normaliser(v, cle) {
     delete c.iat; delete c.exp; return { jetonSigne: normaliser(c) };
   }
   if (cle === 'creeLe') return '<date>';
-  if (cle === 'codeClasse' || cle === 'inscriptions') return undefined; // ajouts du serveur (code de classe)
+  if (cle === 'codeClasse' || cle === 'inscriptions' || cle === 'libre') return undefined; // ajouts du serveur (code de classe)
   if (cle === 'error' && MESSAGES_ADAPTES.some((r) => r.test(v))) return '<message adapté>';
   return v;
 }
