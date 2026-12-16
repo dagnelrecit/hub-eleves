@@ -9,6 +9,7 @@
 import { erreur } from './lib/erreurs.js';
 import { hacher, signerJeton, nouveauJeton, nouveauSel } from './lib/jetons.js';
 import { formaterDate } from './lib/dates.js';
+import { randomInt } from 'node:crypto';
 
 export const VERSION_HUB = 1;
 export const ACTIONS_GET = ['ping', 'getSchools'];
@@ -24,6 +25,10 @@ const DUREE_JETON_APP_ENS = 6 * 3600000;       // jeton remis à une application
 const ADMIN = 'admin';
 const RX_NIP_ADMIN = /^\d{10,12}$/;
 const MAX_ECHECS = 5;
+const ALPHABET_CODE = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';   // sans I, L, O, 0, 1 (faciles à confondre)
+const LONGUEUR_CODE = 5;
+const MSG_RETIRE = 'Ton compte a été retiré de ce groupe. Si c\'est une erreur, vois avec ton enseignant·e.';
+const MAX_ECHECS_CODE = 30;                    // mauvais codes de classe tolérés par groupe, par 15 minutes
 
 /* ================= Outils ================= */
 const nipValide = (nip) => /^\d{4,8}$/.test(String(nip || ''));
@@ -32,8 +37,10 @@ const iso = (d) => (d instanceof Date ? d.toISOString() : String(d || ''));
 const listeCles = (texte) => (Array.isArray(texte) ? texte.join(',') : String(texte || '')).split(',').map((x) => x.trim().toLowerCase()).filter((x, i, a) => x && a.indexOf(x) === i);
 const urlConfiguree = (u) => /^https:\/\/[^\s]+$/.test(u) && !/VOTRE-COMPTE/i.test(u);
 const sansDoublons = (l) => l.filter((x, i, a) => a.indexOf(x) === i);
+const nouveauCodeClasse = () => Array.from({ length: LONGUEUR_CODE }, () => ALPHABET_CODE[randomInt(ALPHABET_CODE.length)]).join('');
+const normaliserCodeClasse = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
 
-export function creerActions({ cache, courriel, secret, env = process.env }) {
+export function creerActions({ cache, courriel, secret, env = process.env, fetchImpl = globalThis.fetch }) {
   /* ---------- lecture des « onglets » ---------- */
   const lireEcoles = async (t) => (await t.q('select id, nom, active from ecoles order by rang')).map((r) => ({ id: r.id, nom: r.nom.trim(), actif: r.active }));
   const lireApps = async (t) => (await t.q('select * from applications order by coalesce(nullif(ordre, 0), 99), rang')).map((r) => {
@@ -312,11 +319,12 @@ export function creerActions({ cache, courriel, secret, env = process.env }) {
     const ens = await lireEnseignants(t);
     ens.forEach((e) => { noms[e.identifiant] = e.nom; });
     const nb = {};
-    (await t.q('select code from eleves')).forEach((r) => { const m = RX_CODE.exec(String(r.code).trim().toUpperCase()); if (m) nb[m[1]] = (nb[m[1]] || 0) + 1; });
+    (await t.q('select code from eleves where retire_le is null')).forEach((r) => { const m = RX_CODE.exec(String(r.code).trim().toUpperCase()); if (m) nb[m[1]] = (nb[m[1]] || 0) + 1; });
     const mn = await matieresNoms(t);
     const visibles = toutes.filter((g) => s.role === 'admin' || g.enseignant === s.id).map((g) => ({
       groupe: g.groupe, matiere: g.matiere, matiereNom: mn[g.matiere] || g.matiere, enseignant: g.enseignant, nomEnseignant: noms[g.enseignant] || g.enseignant,
       applications: g.apps, eleves: nb[g.groupe] || 0 }));
+    for (const g of visibles) Object.assign(g, await codeClasse(t, g.groupe));
     const apps = (await lireApps(t)).filter((a) => s.role === 'admin' || s.matieres.includes(a.matiere)).map(appComplete);
     const rep = { ok: true, groupes: visibles, apps,
       matieres: s.matieres.map((m) => ({ cle: m, nom: mn[m] || m })),
@@ -350,6 +358,7 @@ export function creerActions({ cache, courriel, secret, env = process.env }) {
       throw erreur(existant.enseignant === s.id ? 'Tu as déjà créé le groupe ' + numero + ' (' + e.nom + ') pour cette matière.' : 'Le groupe ' + numero + ' de ' + e.nom + ' a déjà un enseignant pour cette matière. Contacte l\'administrateur.');
     }
     await t.q('insert into groupes (groupe, matiere, enseignant, applications, cree_le) values ($1, $2, $3, $4, now())', [g, matiere, proprio, apps]);
+    await codeClasse(t, g);
     return { ok: true };
   }
   async function appsDuGroupe(t, s, groupe, matiere, applications) {
@@ -386,10 +395,45 @@ export function creerActions({ cache, courriel, secret, env = process.env }) {
     if (s.role !== 'admin' && r.enseignant !== s.id) throw erreur('Ce groupe ne t\'appartient pas.');
     await t.q('delete from groupes where groupe = $1 and matiere = $2', [g, m]);
     let comptes = 0;
-    if (!(await t.un('select 1 from groupes where groupe = $1', [g]))) // plus aucune matière : on retire aussi les comptes élèves
+    if (!(await t.un('select 1 from groupes where groupe = $1', [g]))) { // plus aucune matière : on retire aussi les comptes élèves et le code de classe
       comptes = (await t.q(`delete from eleves where left(code, length($1) + 1) = $1 || '-' returning 1`, [g])).length;
+      await t.q('delete from codes_classe where groupe = $1', [g]);
+    }
     await t.q(`delete from numeros where enseignant = $2 and left(code, length($1) + 1) = $1 || '-'`, [g, r.enseignant]);
     return { ok: true, comptes };
+  }
+
+  /* ================= Code de classe : un par groupe, commun à toutes les matières ================= */
+  /** Le code du groupe (créé au besoin) et l'état des inscriptions. */
+  async function codeClasse(t, groupe) {
+    let r = await t.un('select code, inscriptions from codes_classe where groupe = $1', [groupe]);
+    if (!r) {
+      await t.q('insert into codes_classe (groupe, code) values ($1, $2) on conflict (groupe) do nothing', [groupe, nouveauCodeClasse()]);
+      r = await t.un('select code, inscriptions from codes_classe where groupe = $1', [groupe]);
+    }
+    return { codeClasse: r.code, inscriptions: r.inscriptions };
+  }
+  /** L'admin, ou un enseignant du groupe (n'importe quelle matière : le code et les élèves sont communs). */
+  async function permisSurGroupe(t, s, groupe) {
+    const g = groupeValide(groupe);
+    if (!(await t.un('select 1 from groupes where groupe = $1' + (s.role === 'admin' ? '' : ' and enseignant = $2') + ' limit 1', s.role === 'admin' ? [g] : [g, s.id])))
+      throw erreur(s.role === 'admin' ? 'Groupe introuvable.' : 'Ce groupe n\'est pas un de tes groupes.');
+    return g;
+  }
+  async function regenererCodeClasse(t, s, groupe) {
+    const g = await permisSurGroupe(t, s, groupe);
+    await t.verrou();
+    await codeClasse(t, g);
+    await t.q('update codes_classe set code = $2, modifie_le = now() where groupe = $1', [g, nouveauCodeClasse()]);
+    await cache.remove('echecs_cc_' + g);
+    return { ok: true, groupe: g, ...(await codeClasse(t, g)) };
+  }
+  async function reglerInscriptions(t, s, groupe, ouvertes) {
+    const g = await permisSurGroupe(t, s, groupe);
+    await t.verrou();
+    await codeClasse(t, g);
+    await t.q('update codes_classe set inscriptions = $2, modifie_le = now() where groupe = $1', [g, ouvertes !== false]);
+    return { ok: true, groupe: g, ...(await codeClasse(t, g)) };
   }
 
   /* ================= Élèves : un NIP, un code pour toutes les matières ================= */
@@ -401,7 +445,7 @@ export function creerActions({ cache, courriel, secret, env = process.env }) {
   }
   async function trouverEleve(t, code) {
     const r = await t.un('select * from eleves where upper(code) = $1', [code]);
-    return r ? { code: r.code, hash: r.nip_hash, sel: r.nip_sel, jetons: Array.isArray(r.jetons) ? r.jetons : [] } : null;
+    return r ? { code: r.code, hash: r.nip_hash, sel: r.nip_sel, jetons: Array.isArray(r.jetons) ? r.jetons : [], retire: !!r.retire_le } : null;
   }
   async function groupeOuvert(t, groupe) {
     return !!(await t.un('select 1 from ecoles e join groupes g on g.groupe = $1 where e.id = $2 and e.active limit 1', [groupe, groupe.split('-')[0]]));
@@ -409,7 +453,9 @@ export function creerActions({ cache, courriel, secret, env = process.env }) {
   async function verifierEleve(t, code) {
     const c = codeEleveValide(code);
     const el = await trouverEleve(t, c.code);
-    return { ok: true, groupeExiste: await groupeOuvert(t, c.groupe), nipDefini: !!(el && el.hash) };
+    const rep = { ok: true, groupeExiste: await groupeOuvert(t, c.groupe), nipDefini: !!(el && el.hash) };
+    if (el && el.retire) rep.retire = true;
+    return rep;
   }
   async function nouveauJetonEleve(t, el) {
     const jeton = nouveauJeton();
@@ -422,13 +468,24 @@ export function creerActions({ cache, courriel, secret, env = process.env }) {
   async function reponseConnexion(t, code) {
     return { ok: true, token: await nouveauJetonEleve(t, await trouverEleve(t, code)), apps: appsPubliques(await appsEleve(t, code)) };
   }
-  async function inscrireEleve(t, code, nip) {
+  async function inscrireEleve(t, code, nip, codeDonne) {
     const c = codeEleveValide(code);
     if (!/^\d{4}$/.test(String(nip || ''))) throw erreur('Ton NIP doit contenir exactement 4 chiffres.');
     if (!(await groupeOuvert(t, c.groupe))) throw erreur('Ce groupe n\'existe pas. Vérifie avec ton enseignant·e.');
     await t.verrou();
     const el = await trouverEleve(t, c.code);
+    if (el && el.retire) throw erreur(MSG_RETIRE);
     if (el && el.hash) throw erreur('Ce code a déjà un NIP. Si ce n\'est pas toi, ajoute un chiffre à tes initiales (ex. AB2).');
+    // Code de classe : exigé pour un nouveau compte ET pour rechoisir un NIP réinitialisé
+    const cc = await codeClasse(t, c.groupe);
+    if (!el && !cc.inscriptions) throw erreur('Les inscriptions sont fermées dans ce groupe. Vois avec ton enseignant·e.');
+    const cleCode = 'echecs_cc_' + c.groupe;
+    if (Number((await cache.get(cleCode)) || 0) >= MAX_ECHECS_CODE) throw erreur('Trop de codes de classe incorrects pour ce groupe. Réessaie dans 15 minutes.');
+    if (!String(codeDonne || '').trim()) throw erreur('Entre le code de classe donné par ton enseignant·e.');
+    if (normaliserCodeClasse(codeDonne) !== normaliserCodeClasse(cc.codeClasse)) {
+      await cache.reserver(cleCode, MAX_ECHECS_CODE, 900);
+      throw erreur('Code de classe incorrect. Vérifie-le avec ton enseignant·e.');
+    }
     const sel = nouveauSel();
     if (el) await t.q(`update eleves set nip_hash = $2, nip_sel = $3, jetons = '[]' where code = $1`, [el.code, hacher(sel + nip), sel]);
     else await t.q(`insert into eleves (code, nip_hash, nip_sel, jetons, cree_le) values ($1, $2, $3, '[]', now())`, [c.code, hacher(sel + nip), sel]);
@@ -442,6 +499,7 @@ export function creerActions({ cache, courriel, secret, env = process.env }) {
     await reserverEssai(cle, 'Trop d\'essais. Réessaie dans 5 minutes ou demande à ton enseignant·e de réinitialiser ton NIP.');
     if (hacher(el.sel + String(nip || '')) !== el.hash) throw erreur('NIP incorrect.');
     await cache.remove(cle);
+    if (el.retire) throw erreur(MSG_RETIRE);
     if (!(await groupeOuvert(t, c.groupe))) throw erreur('Ce groupe n\'existe plus. Vérifie avec ton enseignant·e.');
     await t.verrou();
     return reponseConnexion(t, c.code);
@@ -452,6 +510,7 @@ export function creerActions({ cache, courriel, secret, env = process.env }) {
     const h = hacher(String(jeton || ''));
     const maintenant = Date.now();
     if (!el || !el.hash || !el.jetons.some((j) => j.h === h && j.e > maintenant)) throw erreur('Session expirée : reconnecte-toi.');
+    if (el.retire) throw erreur(MSG_RETIRE);
     return el;
   }
   /** Applications d'un élève : celles de chaque matière où son groupe est inscrit. */
@@ -494,6 +553,57 @@ export function creerActions({ cache, courriel, secret, env = process.env }) {
     return { ok: true };
   }
 
+  /** Retirer un élève du groupe (départ, inscription par erreur) : rien n'est détruit, l'élève peut être restauré. */
+  async function retirerEleve(t, s, code) {
+    const c = await permisSurEleve(t, s, code);
+    await t.verrou();
+    const el = await trouverEleve(t, c.code);
+    if (!el) throw erreur('Élève introuvable.');
+    await t.q(`update eleves set retire_le = now(), retire_par = $2, jetons = '[]' where code = $1`, [el.code, s.id]);
+    await t.q('delete from numeros where code = $1', [el.code]);   // son numéro se libère dans toutes les listes
+    return { ok: true };
+  }
+  async function restaurerEleve(t, s, code) {
+    const c = await permisSurEleve(t, s, code);
+    await t.verrou();
+    if (!(await t.q(`update eleves set retire_le = null, retire_par = '' where code = $1 returning 1`, [c.code])).length) throw erreur('Élève introuvable.');
+    return { ok: true };
+  }
+
+  /**
+   * Suppression définitive (administrateur) d'un élève déjà retiré : chaque application efface ses données
+   * (tentatives, remises, progression…), puis le hub efface le compte. Si une application ne répond pas,
+   * le compte reste retiré dans le hub et l'administrateur peut réessayer.
+   */
+  async function supprimerDefinitivement(t, s, code) {
+    if (s.role !== 'admin') throw erreur('Action réservée à l\'administrateur.');
+    const c = codeEleveValide(code);
+    const el = await trouverEleve(t, c.code);
+    if (!el) throw erreur('Élève introuvable.');
+    if (!el.retire) throw erreur('Retire d\'abord l\'élève du groupe.');
+    const apps = (await lireApps(t)).filter((a) => urlConfiguree(a.url));
+    const echecs = [];
+    let supprimees = 0;
+    for (const a of apps) {
+      if (!/^https:\/\/[a-z0-9-]+\.ecolenum\.ca\//.test(a.url)) { echecs.push(a.nom + ' (pas sur ecolenum.ca)'); continue; }
+      const maintenant = Date.now();
+      const token = signer({ aud: a.id, r: 'a', id: ADMIN, nom: 'Administrateur', groupes: [], iat: maintenant, exp: maintenant + 120000 });
+      try {
+        const rep = await fetchImpl(a.url + 'api', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'purgeStudents', token, codes: [c.code] }), signal: AbortSignal.timeout(15000) });
+        const r = await rep.json();
+        if (!r.ok) throw new Error(r.error || 'refus');
+        supprimees += Number(r.supprimees) || 0;
+      } catch (x) { echecs.push(a.nom + ' (' + txt(x.message, 80) + ')'); }
+    }
+    if (echecs.length) throw erreur('Suppression incomplète : ' + echecs.join(', ') + '. L\'élève reste retiré; réessaie plus tard.');
+    await t.verrou();
+    await t.q('delete from numeros where code = $1', [c.code]);
+    await t.q('delete from eleves where code = $1', [c.code]);
+    await cache.remove('echecs_el_' + c.code);
+    return { ok: true, supprimees };
+  }
+
   /* ================= Élèves d'un groupe et numéros séquentiels (propres à chaque enseignant) ================= */
   /** Qui « possède » la numérotation d'un groupe : l'enseignant lui-même; pour l'admin, le titulaire du groupe (1re matière). */
   async function titulaireNumeros(t, s, groupe, matiere) {
@@ -510,11 +620,13 @@ export function creerActions({ cache, courriel, secret, env = process.env }) {
   async function elevesDuGroupe(t, s, groupe) {
     const g = groupeValide(groupe);
     const titulaire = await titulaireNumeros(t, s, g);
-    const lignes = await t.q(`select e.code, e.nip_hash <> '' as nip, e.derniere_connexion, e.cree_le, n.numero
+    const lignes = await t.q(`select e.code, e.nip_hash <> '' as nip, e.derniere_connexion, e.cree_le, e.retire_le, e.retire_par, n.numero
       from eleves e left join numeros n on n.code = e.code and n.enseignant = $2 where ${dansGroupe}
       order by n.numero nulls last, e.code`, [g, titulaire]);
-    return { ok: true, groupe: g, titulaire, eleves: lignes.map((r) => ({ code: r.code, initiales: r.code.slice(g.length + 1), numero: r.numero,
-      nipDefini: r.nip, derniereConnexion: iso(r.derniere_connexion), creeLe: iso(r.cree_le) })) };
+    const versEleve = (r) => ({ code: r.code, initiales: r.code.slice(g.length + 1), numero: r.numero,
+      nipDefini: r.nip, derniereConnexion: iso(r.derniere_connexion), creeLe: iso(r.cree_le) });
+    return { ok: true, groupe: g, titulaire, ...(await codeClasse(t, g)), eleves: lignes.filter((r) => !r.retire_le).map(versEleve),
+      retires: lignes.filter((r) => r.retire_le).map((r) => ({ ...versEleve(r), numero: null, retireLe: iso(r.retire_le), retirePar: r.retire_par })) };
   }
   /** Enregistre toute la numérotation d'un groupe d'un coup ({ code: numéro | null }) : permet d'échanger deux numéros. */
   async function sauverNumeros(t, s, groupe, numeros) {
@@ -522,7 +634,7 @@ export function creerActions({ cache, courriel, secret, env = process.env }) {
     const titulaire = await titulaireNumeros(t, s, g);
     if (!numeros || typeof numeros !== 'object' || Array.isArray(numeros)) throw erreur('Numéros invalides.');
     await t.verrou();
-    const codes = new Set((await t.q(`select e.code from eleves e where ${dansGroupe}`, [g])).map((r) => r.code));
+    const codes = new Set((await t.q(`select e.code from eleves e where ${dansGroupe} and e.retire_le is null`, [g])).map((r) => r.code));
     const vus = new Map();
     const valeurs = [];
     for (const [code, v] of Object.entries(numeros)) {
@@ -563,9 +675,11 @@ export function creerActions({ cache, courriel, secret, env = process.env }) {
     const lignes = (await lireGroupes(t)).filter((g) => g.matiere === a.matiere && (g.apps === '*' || g.apps.includes(a.id)) && (s.role === 'admin' || g.enseignant === s.id));
     const groupes = sansDoublons(lignes.map((g) => g.groupe));
     const nums = await numerosPour(t, lignes);   // numéros séquentiels : l'application s'en sert pour afficher et trier les élèves
+    // élèves retirés : l'application les cache de ses listes et de ses statistiques (leurs résultats restent en base)
+    const ret = groupes.length ? (await t.q(`select code from eleves where retire_le is not null and split_part(code, '-', 1) || '-' || split_part(code, '-', 2) = any($1) order by code`, [groupes])).map((r) => r.code) : [];
     const maintenant = Date.now();
     return { ok: true, url: a.urlEns || (a.url + 'enseignant.html'),
-      token: signer({ aud: a.id, r: s.role === 'admin' ? 'a' : 't', id: s.id, nom: s.nom, groupes, ...(Object.keys(nums).length ? { nums } : {}), iat: maintenant, exp: maintenant + DUREE_JETON_APP_ENS }) };
+      token: signer({ aud: a.id, r: s.role === 'admin' ? 'a' : 't', id: s.id, nom: s.nom, groupes, ...(Object.keys(nums).length ? { nums } : {}), ...(ret.length ? { ret } : {}), iat: maintenant, exp: maintenant + DUREE_JETON_APP_ENS }) };
   }
 
   /* ================= Aiguillage (traiter_ du script) ================= */
@@ -574,7 +688,7 @@ export function creerActions({ cache, courriel, secret, env = process.env }) {
       case 'ping':            return { ok: true, message: 'Le serveur fonctionne.', app: 'hub', version: VERSION_HUB, secret: !!secret };
       case 'getSchools':      return { ok: true, ecoles: (await lireEcoles(t)).filter((e) => e.actif).map((e) => ({ id: e.id, nom: e.nom })), matieres: await listeMatieres(t) };
       case 'studentCheck':    return verifierEleve(t, req.code);
-      case 'studentRegister': return inscrireEleve(t, req.code, req.pin);
+      case 'studentRegister': return inscrireEleve(t, req.code, req.pin, req.codeClasse);
       case 'studentLogin':    return connecterEleve(t, req.code, req.pin);
       case 'studentApps':     await jetonEleve(t, req.code, req.token); return { ok: true, apps: appsPubliques(await appsEleve(t, codeEleveValide(req.code).code)) };
       case 'studentLaunch':   return lancerEleve(t, req.code, req.token, req.app);
@@ -596,9 +710,14 @@ export function creerActions({ cache, courriel, secret, env = process.env }) {
       case 'resetStudentPin': return reinitialiserNipEleve(t, s, req.code);
       case 'listStudents':    return elevesDuGroupe(t, s, req.groupe);
       case 'saveNumbers':     return sauverNumeros(t, s, req.groupe, req.numeros);
+      case 'newClassCode':    return regenererCodeClasse(t, s, req.groupe);
+      case 'setRegistration': return reglerInscriptions(t, s, req.groupe, req.ouvertes);
+      case 'removeStudent':   return retirerEleve(t, s, req.code);
+      case 'restoreStudent':  return restaurerEleve(t, s, req.code);
     }
     if (s.role !== 'admin') throw erreur('Action réservée à l\'administrateur.');
     switch (req.action) {
+      case 'purgeStudent':    return supprimerDefinitivement(t, s, req.code);
       case 'reassignGroup':   return reattribuerGroupe(t, req.groupe, req.matiere, req.proprietaire);
       case 'listTeachers':    return { ok: true, enseignants: await listeEnseignants(t) };
       case 'saveTeacher':     return sauverEnseignant(t, req);

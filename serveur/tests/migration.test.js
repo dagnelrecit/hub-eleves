@@ -85,7 +85,7 @@ try {
   ok('NIP réinitialisé : première connexion', (await c('studentCheck', { code: 'EDL-201-XYZ' })).nipDefini === false);
   const l = await c('studentLaunch', { code: 'SJ-12-MP', token: (await c('studentLogin', { code: 'SJ-12-MP', pin: '2468' })).token, app: 'proportions' });
   ok('jeton pour Proportio (aud « proportions »)', l.ok && lireJeton(l.token, SECRET, { aud: 'proportions' }).code === 'SJ-12-MP', l);
-  const norm = (o) => JSON.stringify(o, (k, v) => (k === 'token' ? undefined : v));
+  const norm = (o) => JSON.stringify(o, (k, v) => (k === 'token' || k === 'codeClasse' || k === 'inscriptions' ? undefined : v)); // code de classe : ajout du serveur
   ok('listGroups identique avant / après', norm(avant.groupes) === norm(await c('listGroups', { token: t2.token })));
   ok('studentInfo identique avant / après', norm(avant.info) === norm(await c('studentInfo', { token: t2.token, code: 'EDL-201-XYZ' })));
 
