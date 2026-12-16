@@ -57,6 +57,40 @@ try {
   ok('saveNumbers : échange + retrait (sans numéro à la fin)', le.ok && le.eleves.map((x) => `${x.initiales}${x.numero || ''}`).join() === 'ZA1,AB3,MC', le);
   const jt = lireJeton((await call('launchTeacher', { token: A, app: 'algebre' })).token, SECRET, { aud: 'algebre' });
   ok('jeton enseignant : numéros inclus', jt.nums && jt.nums['ESL-201-ZA'] === 1 && jt.nums['ESL-201-AB'] === 3 && !('ESL-201-MC' in jt.nums), jt);
+  // Code de classe
+  const lg = await call('listGroups', { token: A });
+  const g201 = lg.groupes.find((g) => g.groupe === 'ESL-201');
+  ok('listGroups : code de classe créé (5 caractères) et inscriptions ouvertes', /^[A-HJKMNP-Z2-9]{5}$/.test(g201.codeClasse) && g201.inscriptions === true, g201);
+  ok('inscription sans code de classe refusée', /code de classe/.test((await call('studentRegister', { code: 'ESL-201-NV', pin: '1234' })).error || ''));
+  ok('inscription avec un mauvais code refusée', /incorrect/.test((await call('studentRegister', { code: 'ESL-201-NV', pin: '1234', codeClasse: 'ZZZZZ' })).error || ''));
+  const ins = await call('studentRegister', { code: 'esl-201-nv', pin: '1234', codeClasse: ' ' + g201.codeClasse.toLowerCase() });
+  ok('inscription avec le bon code (minuscules, espaces) acceptée', ins.ok && !!ins.token, ins);
+  const nc = await call('newClassCode', { token: A, groupe: 'ESL-201' });
+  ok('nouveau code de classe', nc.ok && nc.codeClasse !== g201.codeClasse, nc);
+  ok('ancien code refusé après régénération', !(await call('studentRegister', { code: 'ESL-201-QQ', pin: '1234', codeClasse: g201.codeClasse })).ok);
+  ok('inscriptions fermées', (await call('setRegistration', { token: A, groupe: 'ESL-201', ouvertes: false })).inscriptions === false);
+  ok('inscription refusée quand fermé', /fermées/.test((await call('studentRegister', { code: 'ESL-201-QQ', pin: '1234', codeClasse: nc.codeClasse })).error || ''));
+  await call('resetStudentPin', { token: A, code: 'ESL-201-NV' });
+  ok('NIP réinitialisé : rechoisir le NIP reste possible quand fermé (avec le code)', (await call('studentRegister', { code: 'ESL-201-NV', pin: '4321', codeClasse: nc.codeClasse })).ok);
+  await call('setRegistration', { token: A, groupe: 'ESL-201', ouvertes: true });
+  // Élèves retirés
+  ok('retirer un élève', (await call('removeStudent', { token: A, code: 'ESL-201-NV' })).ok);
+  le = await call('listStudents', { token: A, groupe: 'ESL-201' });
+  ok('élève retiré : hors de la liste, dans « retirés »', !le.eleves.some((x) => x.code === 'ESL-201-NV') && le.retires.length === 1 && le.retires[0].retirePar === 'admin', le);
+  ok('élève retiré : connexion refusée', /retiré/.test((await call('studentLogin', { code: 'ESL-201-NV', pin: '4321' })).error || ''));
+  ok('élève retiré : jeton d\'appareil refusé', !(await call('studentApps', { code: 'ESL-201-NV', token: ins.token })).ok);
+  ok('élève retiré : code non réutilisable', /retiré/.test((await call('studentRegister', { code: 'ESL-201-NV', pin: '1111', codeClasse: nc.codeClasse })).error || ''));
+  ok('listGroups : retiré non compté', (await call('listGroups', { token: A })).groupes.find((g) => g.groupe === 'ESL-201').eleves === 3);
+  const jr = lireJeton((await call('launchTeacher', { token: A, app: 'algebre' })).token, SECRET, { aud: 'algebre' });
+  ok('jeton enseignant : élèves retirés (ret)', Array.isArray(jr.ret) && jr.ret.join() === 'ESL-201-NV', jr);
+  ok('restaurer', (await call('restoreStudent', { token: A, code: 'ESL-201-NV' })).ok && (await call('studentLogin', { code: 'ESL-201-NV', pin: '4321' })).ok);
+  // Enseignant : seulement ses groupes
+  await bd.transaction((t) => t.q(`update enseignants set nip_hash = '', nip_sel = '' where identifiant = 'prof'`));
+  await call('saveTeacher', { token: A, identifiant: 'prof', pin: '2468' });
+  const P = (await call('login', { identifiant: 'prof', pin: '2468' })).token;
+  ok('enseignant : retirer un élève de son groupe', (await call('removeStudent', { token: P, code: 'ESL-201-MC' })).ok);
+  ok('enseignant : élève d\'un autre groupe refusé', !(await call('removeStudent', { token: P, code: 'ESL-202-XX' })).ok);
+  ok('enseignant : code d\'un autre groupe refusé', !(await call('newClassCode', { token: P, groupe: 'ESL-202' })).ok);
   ok('session : jeton trop long refusé', !(await call('whoami', { token: 'x'.repeat(200) })).ok);
 } catch (e) { console.error(e); ok('exception', false); }
 await detruire();
