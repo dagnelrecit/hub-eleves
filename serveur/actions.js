@@ -406,12 +406,12 @@ export function creerActions({ cache, courriel, secret, env = process.env, fetch
   /* ================= Code de classe : un par groupe, commun à toutes les matières ================= */
   /** Le code du groupe (créé au besoin) et l'état des inscriptions. */
   async function codeClasse(t, groupe) {
-    let r = await t.un('select code, inscriptions from codes_classe where groupe = $1', [groupe]);
+    let r = await t.un('select code, inscriptions, libre from codes_classe where groupe = $1', [groupe]);
     if (!r) {
       await t.q('insert into codes_classe (groupe, code) values ($1, $2) on conflict (groupe) do nothing', [groupe, nouveauCodeClasse()]);
-      r = await t.un('select code, inscriptions from codes_classe where groupe = $1', [groupe]);
+      r = await t.un('select code, inscriptions, libre from codes_classe where groupe = $1', [groupe]);
     }
-    return { codeClasse: r.code, inscriptions: r.inscriptions };
+    return { codeClasse: r.code, inscriptions: r.inscriptions, libre: r.libre };
   }
   /** L'admin, ou un enseignant du groupe (n'importe quelle matière : le code et les élèves sont communs). */
   async function permisSurGroupe(t, s, groupe) {
@@ -428,11 +428,12 @@ export function creerActions({ cache, courriel, secret, env = process.env, fetch
     await cache.remove('echecs_cc_' + g);
     return { ok: true, groupe: g, ...(await codeClasse(t, g)) };
   }
-  async function reglerInscriptions(t, s, groupe, ouvertes) {
+  async function reglerInscriptions(t, s, groupe, ouvertes, libre) {
     const g = await permisSurGroupe(t, s, groupe);
     await t.verrou();
     await codeClasse(t, g);
-    await t.q('update codes_classe set inscriptions = $2, modifie_le = now() where groupe = $1', [g, ouvertes !== false]);
+    if (ouvertes !== undefined) await t.q('update codes_classe set inscriptions = $2, modifie_le = now() where groupe = $1', [g, ouvertes !== false]);
+    if (typeof libre === 'boolean') await t.q('update codes_classe set libre = $2, modifie_le = now() where groupe = $1', [g, libre]);
     return { ok: true, groupe: g, ...(await codeClasse(t, g)) };
   }
 
@@ -455,6 +456,10 @@ export function creerActions({ cache, courriel, secret, env = process.env, fetch
     const el = await trouverEleve(t, c.code);
     const rep = { ok: true, groupeExiste: await groupeOuvert(t, c.groupe), nipDefini: !!(el && el.hash) };
     if (el && el.retire) rep.retire = true;
+    if (rep.groupeExiste && !rep.nipDefini) { // le site cache le champ « code de classe » d'un groupe à inscription libre
+      const cc = await t.un('select libre from codes_classe where groupe = $1', [c.groupe]);
+      if (cc && cc.libre) rep.codeLibre = true;
+    }
     return rep;
   }
   async function nouveauJetonEleve(t, el) {
@@ -481,8 +486,8 @@ export function creerActions({ cache, courriel, secret, env = process.env, fetch
     if (!el && !cc.inscriptions) throw erreur('Les inscriptions sont fermées dans ce groupe. Vois avec ton enseignant·e.');
     const cleCode = 'echecs_cc_' + c.groupe;
     if (Number((await cache.get(cleCode)) || 0) >= MAX_ECHECS_CODE) throw erreur('Trop de codes de classe incorrects pour ce groupe. Réessaie dans 15 minutes.');
-    if (!String(codeDonne || '').trim()) throw erreur('Entre le code de classe donné par ton enseignant·e.');
-    if (normaliserCodeClasse(codeDonne) !== normaliserCodeClasse(cc.codeClasse)) {
+    if (!cc.libre && !String(codeDonne || '').trim()) throw erreur('Entre le code de classe donné par ton enseignant·e.');
+    if (!cc.libre && normaliserCodeClasse(codeDonne) !== normaliserCodeClasse(cc.codeClasse)) {
       await cache.reserver(cleCode, MAX_ECHECS_CODE, 900);
       throw erreur('Code de classe incorrect. Vérifie-le avec ton enseignant·e.');
     }
@@ -711,7 +716,7 @@ export function creerActions({ cache, courriel, secret, env = process.env, fetch
       case 'listStudents':    return elevesDuGroupe(t, s, req.groupe);
       case 'saveNumbers':     return sauverNumeros(t, s, req.groupe, req.numeros);
       case 'newClassCode':    return regenererCodeClasse(t, s, req.groupe);
-      case 'setRegistration': return reglerInscriptions(t, s, req.groupe, req.ouvertes);
+      case 'setRegistration': return reglerInscriptions(t, s, req.groupe, req.ouvertes, req.libre);
       case 'removeStudent':   return retirerEleve(t, s, req.code);
       case 'restoreStudent':  return restaurerEleve(t, s, req.code);
     }

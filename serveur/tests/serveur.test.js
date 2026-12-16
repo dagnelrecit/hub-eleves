@@ -111,6 +111,18 @@ try {
   ok('suppression définitive : appel signé à l\'appli puis compte effacé', pur.ok && pur.supprimees === 7 && appels.length === 1 && appels[0].url === 'https://algebre.ecolenum.ca/api'
     && appels[0].corps.action === 'purgeStudents' && appels[0].corps.codes.join() === 'ESL-201-MC' && jp && jp.r === 'a' && !(await bd.un(`select 1 from eleves where code = 'ESL-201-MC'`)), { pur, appels });
   ok('session : jeton trop long refusé', !(await call('whoami', { token: 'x'.repeat(200) })).ok);
+  { // Inscription libre (ex. groupe HOME) : aucun code demandé, mais les inscriptions fermées restent fermées
+    const t2 = (await call('login', { identifiant: 'admin', pin: '9081726354' })).token;
+    await bd.q(`insert into ecoles (id, nom) values ('HOME', 'Maison') on conflict do nothing`);
+    await bd.q(`insert into groupes (groupe, matiere, enseignant) select 'HOME-1', matiere, 'admin' from applications limit 1`);
+    ok('inscription libre : réglage', (await call('setRegistration', { token: t2, groupe: 'HOME-1', libre: true })).libre === true);
+    ok('inscription libre : studentCheck l\'indique', (await call('studentCheck', { code: 'HOME-1-ZZ' })).codeLibre === true);
+    ok('inscription libre : sans code', (await call('studentRegister', { code: 'HOME-1-ZZ', pin: '1234' })).ok);
+    await call('setRegistration', { token: t2, groupe: 'HOME-1', ouvertes: false });
+    ok('inscription libre mais fermée : refusée', /fermées/.test((await call('studentRegister', { code: 'HOME-1-YY', pin: '1234' })).error || ''));
+    await call('setRegistration', { token: t2, groupe: 'HOME-1', ouvertes: true, libre: false });
+    ok('libre retiré : code exigé', /code de classe/.test((await call('studentRegister', { code: 'HOME-1-YY', pin: '1234' })).error || ''));
+  }
 } catch (e) { console.error(e); ok('exception', false); }
 await detruire();
 process.exit(bilan() ? 1 : 0);
