@@ -1,6 +1,6 @@
 /**
  * prof.js — Espace enseignant et administrateur du hub (enseignant.html).
- * Identifiant + NIP. Onglets : Mes applications, Groupes, Élèves, Écoles*, Enseignants*, Applications*, Mon compte (* administrateur).
+ * Identifiant + NIP. Onglets : Mes applications, Groupes, Élèves, Écoles*, Enseignants*, En ligne*, Applications*, Mon compte (* administrateur).
  */
 import * as O from './outils.js';
 import { surveillerMisesAJour } from './maj.js';
@@ -129,7 +129,7 @@ async function charger() {
 
 const ONGLETS = [
   ['apps', '📚 Mes applications'], ['groupes', '🏫 Groupes'], ['eleves', '🎓 Élèves'],
-  ['ecoles', '🏛️ Écoles', 'admin'], ['enseignants', '🧑‍🏫 Enseignants', 'admin'], ['catalogue', '📦 Applications', 'admin'], ['compte', '⚙️ Mon compte'],
+  ['ecoles', '🏛️ Écoles', 'admin'], ['enseignants', '🧑‍🏫 Enseignants', 'admin'], ['enligne', '🟢 En ligne', 'admin'], ['catalogue', '📦 Applications', 'admin'], ['compte', '⚙️ Mon compte'],
 ];
 function vueTableau() {
   const attente = T.enseignants.filter((x) => x.enAttente);
@@ -148,7 +148,7 @@ function vueTableau() {
   const vd = app.querySelector('#voirDemandes'); if (vd) vd.onclick = () => { T.tab = 'enseignants'; vueTableau(); };
   const vc = app.querySelector('#voirCatalogue'); if (vc) vc.onclick = () => { T.tab = 'catalogue'; vueTableau(); };
   app.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { T.tab = b.dataset.tab; vueTableau(); }; });
-  ({ apps: ongletApps, groupes: ongletGroupes, eleves: ongletEleves, ecoles: ongletEcoles, enseignants: ongletEnseignants, catalogue: ongletCatalogue, compte: ongletCompte })[T.tab]();
+  ({ apps: ongletApps, groupes: ongletGroupes, eleves: ongletEleves, ecoles: ongletEcoles, enseignants: ongletEnseignants, enligne: ongletEnLigne, catalogue: ongletCatalogue, compte: ongletCompte })[T.tab]();
 }
 
 /* ---------- 📚 Mes applications : ouvrir l'espace enseignant d'une application ---------- */
@@ -401,6 +401,37 @@ function ongletEcoles() {
   corps.querySelectorAll('[data-renommer]').forEach((inp) => { inp.onchange = async () => { try { await apiT('saveSchool', { id: inp.dataset.renommer, nom: inp.value }); toast('Nom modifié.', 'ok'); } catch (err) { toast(err.message, 'err'); } }; });
   corps.querySelectorAll('[data-active]').forEach((cb) => { cb.onchange = async () => { try { await apiT('saveSchool', { id: cb.dataset.active, actif: cb.checked }); charger(); } catch (err) { toast(err.message, 'err'); } }; });
   corps.querySelectorAll('[data-suppr]').forEach((b) => deuxClics(b, async () => { await apiT('deleteSchool', { id: b.dataset.suppr }); toast('École supprimée.', 'ok'); charger(); }));
+}
+
+/* ---------- 🟢 En ligne (administrateur) : élèves actifs dans les 10 dernières minutes, toutes applications ---------- */
+let minuterieEnLigne = null;
+function ongletEnLigne() {
+  const corps = document.getElementById('corps');
+  corps.innerHTML = '<div class="card"><p class="muted">Recherche des élèves en ligne…</p></div>';
+  const depuis = (iso) => { const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000)); return m < 1 ? 'à l\'instant' : `il y a ${m} min`; };
+  const groupeDe = (code) => String(code).split('-').slice(0, 2).join('-');
+  const tableau = (eleves) => `<table class="tbl"><thead><tr><th>Code</th><th>Groupe</th><th>Dernière activité</th></tr></thead><tbody>
+    ${eleves.map((x) => `<tr><td><code class="code">${e(x.code)}</code></td><td>${e(nomGroupe(groupeDe(x.code)))}</td><td>${e(depuis(x.vu))}</td></tr>`).join('')}</tbody></table>`;
+  const charger = async () => {
+    if (T.tab !== 'enligne' || !document.getElementById('corps')) { clearInterval(minuterieEnLigne); minuterieEnLigne = null; return; }
+    let r;
+    try { r = await apiT('onlineNow', {}, 30000); } catch (err) { corps.innerHTML = `<div class="card"><p class="muted">${e(err.message)}</p></div>`; return; }
+    if (T.tab !== 'enligne') return;
+    const actives = r.apps.filter((a) => a.eleves.length).sort((a, b) => b.eleves.length - a.eleves.length);
+    const enPanne = r.apps.filter((a) => a.erreur);
+    corps.innerHTML = `
+      <div class="card"><h2>🟢 ${r.total} élève${r.total > 1 ? 's' : ''} en ligne</h2>
+        <p class="muted small">Actifs dans les ${r.minutes} dernières minutes (connexion ou activité). Mis à jour à ${new Date(r.le).toLocaleTimeString('fr-CA', { hour: '2-digit', minute: '2-digit' })}, actualisé chaque minute. Rien n'est conservé.</p>
+        <p>${r.apps.map((a) => `<span class="pastille">${e(a.nom)} : <strong>${a.erreur ? '?' : a.eleves.length}</strong></span>`).join(' · ')}${r.hub.length ? ` · <span class="pastille">Page d'accueil : <strong>${r.hub.length}</strong></span>` : ''}</p>
+        ${enPanne.length ? `<p class="muted small">⚠️ Sans réponse : ${enPanne.map((a) => `${e(a.nom)} (${e(a.erreur)})`).join(', ')}. Une application pas encore mise à jour répond « Action inconnue ».</p>` : ''}
+      </div>
+      ${actives.map((a) => `<div class="card"><h2>${e(a.nom)} · ${a.eleves.length}</h2>${tableau(a.eleves)}</div>`).join('')}
+      ${r.hub.length ? `<div class="card"><h2>Connexions à la page d'accueil · ${r.hub.length}</h2>${tableau(r.hub)}</div>` : ''}
+      ${!r.total ? '<div class="card"><p class="muted">Personne en ce moment.</p></div>' : ''}`;
+  };
+  charger();
+  clearInterval(minuterieEnLigne);
+  minuterieEnLigne = setInterval(charger, 60000);
 }
 
 /* ---------- 🧑‍🏫 Enseignants (administrateur) ---------- */

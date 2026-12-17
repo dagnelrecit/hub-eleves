@@ -101,6 +101,10 @@ try {
   await bd.q(`update applications set url = '' where id <> 'algebre'`);
   ok('suppression définitive : enseignant refusé', !(await appelerF({ action: 'purgeStudent', token: P, code: 'ESL-201-MC' })).ok);
   ok('suppression définitive : élève non retiré refusé', /Retire/.test((await appelerF({ action: 'purgeStudent', token: A, code: 'ESL-201-AB' })).error || ''));
+  reponseApp = { ok: true, eleves: [{ code: 'esl-201-ab', vu: new Date().toISOString() }] };
+  ok('en ligne : enseignant refusé', !(await appelerF({ action: 'onlineNow', token: P })).ok);
+  { const r = await appelerF({ action: 'onlineNow', token: A });
+    ok('en ligne : liste par appli + total', r.ok && r.total >= 1 && r.apps.length === 1 && r.apps[0].eleves[0].code === 'ESL-201-AB' && appels.at(-1).corps.action === 'onlineNow', r); }
   reponseApp = { ok: false, error: 'panne' };
   const echec = await appelerF({ action: 'purgeStudent', token: A, code: 'ESL-201-MC' });
   ok('suppression définitive : appli en panne → élève gardé', !echec.ok && /Algèbre/.test(echec.error) && !!(await bd.un(`select 1 from eleves where code = 'ESL-201-MC'`)), echec);
