@@ -604,6 +604,55 @@ export function creerActions({ cache, courriel, secret, env = process.env, fetch
   }
 
   /**
+   * Statistiques d'utilisation par jour (administrateur) : chaque application donne ses totaux par jour (élèves actifs,
+   * temps actif) et, pour les 35 derniers jours, les codes actifs; le hub en tire le nombre d'élèves DIFFÉRENTS
+   * (toutes applis), les groupes actifs et les inscriptions. Seuls des totaux partent vers la page.
+   */
+  async function statsUsage(t, s, jours) {
+    if (s.role !== 'admin') throw erreur('Action réservée à l\'administrateur.');
+    const n = Math.min(Math.max(Math.round(Number(jours)) || 30, 1), 366);
+    const apps = (await lireApps(t)).filter((x) => urlConfiguree(x.url));
+    const parApp = await Promise.all(apps.map(async (a) => {
+      const base = a.url.replace(/[^/]*$/, '');
+      if (!/^https:\/\/[a-z0-9-]+\.ecolenum\.ca\/$/.test(base)) return { id: a.id, nom: a.nom, jours: [], erreur: 'pas sur ecolenum.ca' };
+      const maintenant = Date.now();
+      const token = signer({ aud: a.id, r: 'a', id: ADMIN, nom: 'Administrateur', groupes: [], iat: maintenant, exp: maintenant + 60000 });
+      try {
+        const rep = await fetchImpl(base + 'api', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'usageStats', token, jours: n }), signal: AbortSignal.timeout(15000) });
+        const r = await rep.json();
+        if (!r.ok) throw new Error(r.error || 'refus');
+        return { id: a.id, nom: a.nom, jours: Array.isArray(r.jours) ? r.jours.slice(0, 400) : [] };
+      } catch (x) { return { id: a.id, nom: a.nom, jours: [], erreur: txt(x.message, 80) }; }
+    }));
+    const auj = `(now() at time zone 'America/Toronto')::date`;
+    const hubJours = await t.q(`select s.jour::text as jour, s.eleves, coalesce(a.codes, '{}') as codes from stats_jour s
+      left join (select jour, array_agg(code) as codes from activite_jour group by jour) a on a.jour = s.jour
+      where s.jour > ${auj} - $1::int`, [n]);
+    const inscrits = await t.q(`select (cree_le at time zone 'America/Toronto')::date::text as jour, count(*)::int as n from eleves
+      where cree_le is not null and (cree_le at time zone 'America/Toronto')::date > ${auj} - $1::int group by 1`, [n]);
+    const J = {};
+    const jour = (j) => (J[j] = J[j] || { jour: j, apps: {}, codes: new Set(), avecCodes: true, secondes: 0, hub: 0, inscriptions: 0 });
+    const RX = /^[A-Z0-9]{2,6}-[A-Z0-9]{1,8}-[A-Z0-9]{1,6}$/;
+    for (const a of parApp) for (const x of a.jours) {
+      const d = jour(txt(x.jour, 10));
+      d.apps[a.id] = Number(x.eleves) || 0;
+      d.secondes += Number(x.secondes) || 0;
+      if (Array.isArray(x.codes)) x.codes.forEach((c) => { c = String(c).toUpperCase(); if (RX.test(c)) d.codes.add(c); }); else if (x.eleves) d.avecCodes = false;
+    }
+    for (const r of hubJours) { const d = jour(r.jour); d.hub = Number(r.eleves) || 0; r.codes.forEach((c) => d.codes.add(c)); }
+    for (const r of inscrits) jour(r.jour).inscriptions = r.n;
+    const groupe = (c) => c.split('-').slice(0, 2).join('-');
+    const lignes = Object.values(J).sort((a, b) => (a.jour < b.jour ? 1 : -1)).map((d) => ({
+      jour: d.jour, eleves: d.avecCodes ? d.codes.size : null, groupes: d.avecCodes ? new Set([...d.codes].map(groupe)).size : null,
+      minutes: Math.round(d.secondes / 60), apps: d.apps, hub: d.hub, inscriptions: d.inscriptions }));
+    const distincts = (k) => { const lim = new Date(Date.now() - k * 86400000).toISOString().slice(0, 10); const e = new Set();
+      Object.values(J).filter((d) => d.jour > lim).forEach((d) => d.codes.forEach((c) => e.add(c))); return e.size; };
+    return { ok: true, jours: n, lignes, apps: parApp.map((a) => ({ id: a.id, nom: a.nom, erreur: a.erreur || '' })),
+      resume: { eleves7: distincts(7), eleves30: distincts(30), minutes: lignes.reduce((m, l) => m + l.minutes, 0), joursActifs: lignes.filter((l) => l.eleves || l.minutes).length } };
+  }
+
+  /**
    * Suppression définitive (administrateur) d'un élève déjà retiré : chaque application efface ses données
    * (tentatives, remises, progression…), puis le hub efface le compte. Si une application ne répond pas,
    * le compte reste retiré dans le hub et l'administrateur peut réessayer.
@@ -632,6 +681,7 @@ export function creerActions({ cache, courriel, secret, env = process.env, fetch
     if (echecs.length) throw erreur('Suppression incomplète : ' + echecs.join(', ') + '. L\'élève reste retiré; réessaie plus tard.');
     await t.verrou();
     await t.q('delete from numeros where code = $1', [c.code]);
+    await t.q('delete from activite_jour where code = $1', [c.code]);
     await t.q('delete from eleves where code = $1', [c.code]);
     await cache.remove('echecs_el_' + c.code);
     return { ok: true, supprimees };
@@ -752,6 +802,7 @@ export function creerActions({ cache, courriel, secret, env = process.env, fetch
     switch (req.action) {
       case 'purgeStudent':    return supprimerDefinitivement(t, s, req.code);
       case 'onlineNow':       return enLigne(t, s);
+      case 'usageStats':      return statsUsage(t, s, req.jours);
       case 'reassignGroup':   return reattribuerGroupe(t, req.groupe, req.matiere, req.proprietaire);
       case 'listTeachers':    return { ok: true, enseignants: await listeEnseignants(t) };
       case 'saveTeacher':     return sauverEnseignant(t, req);

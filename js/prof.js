@@ -1,6 +1,6 @@
 /**
  * prof.js — Espace enseignant et administrateur du hub (enseignant.html).
- * Identifiant + NIP. Onglets : Mes applications, Groupes, Élèves, Écoles*, Enseignants*, En ligne*, Applications*, Mon compte (* administrateur).
+ * Identifiant + NIP. Onglets : Mes applications, Groupes, Élèves, Écoles*, Enseignants*, En ligne*, Statistiques*, Applications*, Mon compte (* administrateur).
  */
 import * as O from './outils.js';
 import { surveillerMisesAJour } from './maj.js';
@@ -129,7 +129,7 @@ async function charger() {
 
 const ONGLETS = [
   ['apps', '📚 Mes applications'], ['groupes', '🏫 Groupes'], ['eleves', '🎓 Élèves'],
-  ['ecoles', '🏛️ Écoles', 'admin'], ['enseignants', '🧑‍🏫 Enseignants', 'admin'], ['enligne', '🟢 En ligne', 'admin'], ['catalogue', '📦 Applications', 'admin'], ['compte', '⚙️ Mon compte'],
+  ['ecoles', '🏛️ Écoles', 'admin'], ['enseignants', '🧑‍🏫 Enseignants', 'admin'], ['enligne', '🟢 En ligne', 'admin'], ['stats', '📊 Statistiques', 'admin'], ['catalogue', '📦 Applications', 'admin'], ['compte', '⚙️ Mon compte'],
 ];
 function vueTableau() {
   const attente = T.enseignants.filter((x) => x.enAttente);
@@ -148,7 +148,7 @@ function vueTableau() {
   const vd = app.querySelector('#voirDemandes'); if (vd) vd.onclick = () => { T.tab = 'enseignants'; vueTableau(); };
   const vc = app.querySelector('#voirCatalogue'); if (vc) vc.onclick = () => { T.tab = 'catalogue'; vueTableau(); };
   app.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { T.tab = b.dataset.tab; vueTableau(); }; });
-  ({ apps: ongletApps, groupes: ongletGroupes, eleves: ongletEleves, ecoles: ongletEcoles, enseignants: ongletEnseignants, enligne: ongletEnLigne, catalogue: ongletCatalogue, compte: ongletCompte })[T.tab]();
+  ({ apps: ongletApps, groupes: ongletGroupes, eleves: ongletEleves, ecoles: ongletEcoles, enseignants: ongletEnseignants, enligne: ongletEnLigne, stats: ongletStats, catalogue: ongletCatalogue, compte: ongletCompte })[T.tab]();
 }
 
 /* ---------- 📚 Mes applications : ouvrir l'espace enseignant d'une application ---------- */
@@ -432,6 +432,50 @@ function ongletEnLigne() {
   charger();
   clearInterval(minuterieEnLigne);
   minuterieEnLigne = setInterval(charger, 60000);
+}
+
+/* ---------- 📊 Statistiques (administrateur) : utilisation par jour, toutes applications ---------- */
+let periodeStats = 30;
+function ongletStats() {
+  const corps = document.getElementById('corps');
+  corps.innerHTML = '<div class="card"><p class="muted">Calcul des statistiques…</p></div>';
+  const duree = (min) => (min >= 60 ? `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')}` : `${min} min`);
+  const dateFr = (j) => new Date(j + 'T12:00:00').toLocaleDateString('fr-CA', { weekday: 'short', day: 'numeric', month: 'short' });
+  (async () => {
+    let r;
+    try { r = await apiT('usageStats', { jours: periodeStats }, 60000); } catch (err) { corps.innerHTML = `<div class="card"><p class="muted">${e(err.message)}</p></div>`; return; }
+    if (T.tab !== 'stats') return;
+    const apps = r.apps.filter((a) => !a.erreur || r.lignes.some((l) => a.id in l.apps));
+    const max = Math.max(1, ...r.lignes.map((l) => l.eleves ?? Object.values(l.apps).reduce((x, y) => x + y, 0)));
+    const val = (v) => (v === null || v === undefined ? '—' : v);
+    const tuile = (n, lib) => `<div class="card" style="flex:1;min-width:10rem;margin:0"><p style="font-size:1.8rem;font-weight:800;margin:0">${n}</p><p class="muted small" style="margin:0">${lib}</p></div>`;
+    corps.innerHTML = `
+      <div class="card"><h2>📊 Utilisation</h2>
+        <p><label>Période <select id="periode">${[7, 30, 90, 365].map((n) => `<option value="${n}" ${n === periodeStats ? 'selected' : ''}>${n} derniers jours</option>`).join('')}</select></label>
+          <button class="btn btn-sm btn-ghost" id="csvStats">⬇️ CSV</button></p>
+        <div style="display:flex;gap:.8rem;flex-wrap:wrap">
+          ${tuile(r.resume.eleves7, 'élèves différents, 7 derniers jours')}${tuile(r.resume.eleves30, 'élèves différents, 30 derniers jours')}
+          ${tuile(duree(r.resume.minutes), 'temps actif total sur la période')}${tuile(r.resume.joursActifs, 'jours avec activité')}
+        </div>
+        <p class="muted small">Un élève compte une seule fois par jour, même s'il utilise plusieurs applications. Le temps actif est celui où l'élève touche, clique ou tape (pas une page laissée ouverte). Les statistiques commencent à la mise en ligne de cet onglet. Le détail par élève est effacé après 35 jours : au-delà, seuls les totaux par application restent (« — » pour les élèves différents).</p>
+        ${r.apps.filter((a) => a.erreur).length ? `<p class="muted small">⚠️ Sans réponse : ${r.apps.filter((a) => a.erreur).map((a) => `${e(a.nom)} (${e(a.erreur)})`).join(', ')}.</p>` : ''}
+      </div>
+      <div class="card" style="overflow-x:auto">${r.lignes.length ? `<table class="tbl"><thead><tr><th>Jour</th><th>Élèves différents</th><th>Groupes actifs</th><th>Temps actif</th><th>Inscriptions</th>${apps.map((a) => `<th>${e(a.nom)}</th>`).join('')}</tr></thead><tbody>
+        ${r.lignes.map((l) => { const n = l.eleves ?? Object.values(l.apps).reduce((x, y) => x + y, 0);
+          return `<tr><td style="white-space:nowrap">${e(dateFr(l.jour))}</td>
+          <td><span style="display:inline-block;height:.7em;width:${Math.round((n / max) * 6)}rem;background:var(--primary);border-radius:3px;margin-right:.4rem"></span>${val(l.eleves)}</td>
+          <td>${val(l.groupes)}</td><td>${duree(l.minutes)}</td><td>${l.inscriptions || ''}</td>${apps.map((a) => `<td>${l.apps[a.id] || ''}</td>`).join('')}</tr>`; }).join('')}
+      </tbody></table>` : '<p class="muted">Aucune activité enregistrée pour cette période.</p>'}</div>`;
+    corps.querySelector('#periode').onchange = (ev) => { periodeStats = Number(ev.target.value); ongletStats(); };
+    corps.querySelector('#csvStats').onclick = () => {
+      const tete = ['jour', 'eleves_differents', 'groupes_actifs', 'minutes_actives', 'inscriptions', ...apps.map((a) => a.nom)];
+      const csv = [tete, ...r.lignes.map((l) => [l.jour, l.eleves ?? '', l.groupes ?? '', l.minutes, l.inscriptions, ...apps.map((a) => l.apps[a.id] || 0)])]
+        .map((ligne) => ligne.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(';')).join('\r\n');
+      const lien = document.createElement('a');
+      lien.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' }));
+      lien.download = `statistiques-${r.lignes[0]?.jour || 'vide'}.csv`; lien.click(); setTimeout(() => URL.revokeObjectURL(lien.href), 5000);
+    };
+  })();
 }
 
 /* ---------- 🧑‍🏫 Enseignants (administrateur) ---------- */
