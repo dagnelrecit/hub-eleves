@@ -334,8 +334,8 @@ input, select { font: inherit; color: var(--ink); }
 /* Enseignant */
 .teacher-head { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: 1rem; margin-bottom: 1rem; }
 .teacher-actions { display: flex; gap: .5rem; }
-.tabs { display: flex; gap: .3rem; border-bottom: 2px solid var(--line); margin-bottom: 1.2rem; }
-.tabs button { background: none; border: 0; padding: .7rem 1rem; font-weight: 700; color: var(--muted); cursor: pointer; border-bottom: 3px solid transparent; margin-bottom: -2px; }
+.tabs { display: flex; flex-wrap: wrap; gap: .3rem; border-bottom: 2px solid var(--line); margin-bottom: 1.2rem; }
+.tabs button { white-space: nowrap; background: none; border: 0; padding: .7rem 1rem; font-weight: 700; color: var(--muted); cursor: pointer; border-bottom: 3px solid transparent; margin-bottom: -2px; }
 .tabs button.active { color: var(--primary); border-color: var(--primary); }
 .filters { display: flex; flex-wrap: wrap; gap: .8rem; align-items: flex-end; }
 .filters label { display: flex; flex-direction: column; font-size: .8rem; font-weight: 700; color: var(--ink-2); gap: .25rem; }
