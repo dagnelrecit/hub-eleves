@@ -576,6 +576,34 @@ export function creerActions({ cache, courriel, secret, env = process.env, fetch
   }
 
   /**
+   * Qui est en ligne (administrateur) : chaque application donne les élèves actifs dans les 10 dernières minutes
+   * (connexion ou temps actif envoyé aux 5 min), le hub ajoute ses propres connexions. Codes et heures seulement, rien n'est conservé.
+   */
+  async function enLigne(t, s) {
+    if (s.role !== 'admin') throw erreur('Action réservée à l\'administrateur.');
+    const MINUTES = 10;
+    const apps = (await lireApps(t)).filter((x) => urlConfiguree(x.url));
+    const parApp = await Promise.all(apps.map(async (a) => {
+      const base = a.url.replace(/[^/]*$/, '');
+      if (!/^https:\/\/[a-z0-9-]+\.ecolenum\.ca\/$/.test(base)) return { id: a.id, nom: a.nom, eleves: [], erreur: 'pas sur ecolenum.ca' };
+      const maintenant = Date.now();
+      const token = signer({ aud: a.id, r: 'a', id: ADMIN, nom: 'Administrateur', groupes: [], iat: maintenant, exp: maintenant + 60000 });
+      try {
+        const rep = await fetchImpl(base + 'api', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'onlineNow', token, minutes: MINUTES }), signal: AbortSignal.timeout(8000) });
+        const r = await rep.json();
+        if (!r.ok) throw new Error(r.error || 'refus');
+        const eleves = (Array.isArray(r.eleves) ? r.eleves : []).slice(0, 2000).map((x) => ({ code: txt(x.code, 40).toUpperCase(), vu: txt(x.vu, 40) }));
+        return { id: a.id, nom: a.nom, eleves };
+      } catch (x) { return { id: a.id, nom: a.nom, eleves: [], erreur: txt(x.message, 80) }; }
+    }));
+    const hub = (await t.q(`select code, derniere_connexion as vu from eleves where derniere_connexion > now() - make_interval(mins => $1) order by vu desc`, [MINUTES]))
+      .map((r) => ({ code: r.code, vu: iso(r.vu) }));
+    const total = new Set([...hub, ...parApp.flatMap((a) => a.eleves)].map((x) => x.code)).size;
+    return { ok: true, minutes: MINUTES, total, hub, apps: parApp, le: new Date().toISOString() };
+  }
+
+  /**
    * Suppression définitive (administrateur) d'un élève déjà retiré : chaque application efface ses données
    * (tentatives, remises, progression…), puis le hub efface le compte. Si une application ne répond pas,
    * le compte reste retiré dans le hub et l'administrateur peut réessayer.
@@ -723,6 +751,7 @@ export function creerActions({ cache, courriel, secret, env = process.env, fetch
     if (s.role !== 'admin') throw erreur('Action réservée à l\'administrateur.');
     switch (req.action) {
       case 'purgeStudent':    return supprimerDefinitivement(t, s, req.code);
+      case 'onlineNow':       return enLigne(t, s);
       case 'reassignGroup':   return reattribuerGroupe(t, req.groupe, req.matiere, req.proprietaire);
       case 'listTeachers':    return { ok: true, enseignants: await listeEnseignants(t) };
       case 'saveTeacher':     return sauverEnseignant(t, req);
