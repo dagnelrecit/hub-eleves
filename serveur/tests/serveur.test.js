@@ -105,6 +105,11 @@ try {
   ok('en ligne : enseignant refusé', !(await appelerF({ action: 'onlineNow', token: P })).ok);
   { const r = await appelerF({ action: 'onlineNow', token: A });
     ok('en ligne : liste par appli + total', r.ok && r.total >= 1 && r.apps.length === 1 && r.apps[0].eleves[0].code === 'ESL-201-AB' && appels.at(-1).corps.action === 'onlineNow', r); }
+  { const j = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Toronto' });
+    reponseApp = { ok: true, jours: [{ jour: j, eleves: 2, secondes: 150, codes: ['ESL-201-AB', 'ESL-201-ZZ'] }] };
+    const r = await appelerF({ action: 'usageStats', token: A, jours: 30 });
+    const l = r.ok && r.lignes.find((x) => x.jour === j);
+    ok('statistiques : élèves différents, groupes, minutes', !!l && l.eleves >= 2 && l.groupes >= 1 && l.minutes >= 2 && r.resume.eleves7 >= 2 && appels.at(-1).corps.action === 'usageStats' && !JSON.stringify(r).includes('ESL-201-ZZ'), r); }
   reponseApp = { ok: false, error: 'panne' };
   const echec = await appelerF({ action: 'purgeStudent', token: A, code: 'ESL-201-MC' });
   ok('suppression définitive : appli en panne → élève gardé', !echec.ok && /Algèbre/.test(echec.error) && !!(await bd.un(`select 1 from eleves where code = 'ESL-201-MC'`)), echec);
